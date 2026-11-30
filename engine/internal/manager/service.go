@@ -33,13 +33,14 @@ type Options struct {
 }
 
 type Status struct {
-	Running      bool      `json:"running"`
-	Refreshing   bool      `json:"refreshing"`
-	RenderStuck  bool      `json:"render_stuck"`
-	LastEvent    string    `json:"last_event"`
-	LastUpdate   time.Time `json:"last_update"`
-	CoreVersion  string    `json:"core_version"`
-	Measurements any       `json:"measurements"`
+	Running        bool                   `json:"running"`
+	Refreshing     bool                   `json:"refreshing"`
+	RenderStuck    bool                   `json:"render_stuck"`
+	LastEvent      string                 `json:"last_event"`
+	LastUpdate     time.Time              `json:"last_update"`
+	CoreVersion    string                 `json:"core_version"`
+	Measurements   any                    `json:"measurements"`
+	PassiveTraffic []engine.TrafficSample `json:"passive_traffic,omitempty"`
 }
 
 type Service struct {
@@ -104,7 +105,9 @@ func (s *Service) Run(parent context.Context) error {
 		return err
 	}
 	defer server.Close()
+	tracker := &engine.TrafficTracker{}
 	coreCtx := engine.RuntimeContext(engine.WithBasePath(ctx, s.options.ConfigDir), s.options.Diagnostics)
+	coreCtx = engine.WithTrafficTracker(coreCtx, tracker)
 	lifecycle := &Lifecycle{Dir: s.options.StateDir, Factory: coreFactory{coreCtx}, Log: s.options.Log}
 	defer lifecycle.Close()
 	probes := scheduler.New(filepath.Join(s.options.StateDir, "measurements.json"), s.options.Log)
@@ -146,7 +149,7 @@ func (s *Service) Run(parent context.Context) error {
 	}()
 	update := func() {
 		_, stuck := render.RenderState()
-		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: working, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now())})
+		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: working, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot()})
 	}
 	for {
 		if !working && !time.Now().Before(next) {
@@ -200,7 +203,7 @@ func (s *Service) Run(parent context.Context) error {
 			attempts = taskAttempts
 			if result.err == nil {
 				probes.Invalidate()
-				result.err = lifecycle.Apply(ctx, result.raw, cfg.ManagedSelectors, result.members)
+				result.err = lifecycle.applyPrepared(ctx, result)
 				if errors.Is(result.err, ErrRecovery) {
 					return result.err
 				}
@@ -253,6 +256,9 @@ func (s *Service) Run(parent context.Context) error {
 				backoff = seconds(cfg.BootstrapBackoffSeconds)
 			}
 		case now := <-ticker.C:
+			if err := lifecycle.expireRetired(now); err != nil {
+				return err
+			}
 			probes.Tick(now)
 		}
 	}

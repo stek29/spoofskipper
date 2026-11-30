@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/state"
 )
 
@@ -38,6 +40,10 @@ type Lifecycle struct {
 	Core    Core
 	Current []byte
 	Log     func(string, map[string]any)
+
+	hot      *engine.HotConfig
+	retired  engine.RetiredLeaves
+	retireAt time.Time
 }
 
 func (l *Lifecycle) event(name string) {
@@ -99,6 +105,9 @@ func (l *Lifecycle) Apply(ctx context.Context, raw []byte, managed []string, mem
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := l.closeRetired(); err != nil {
 		return err
 	}
 	old := l.Current
@@ -179,10 +188,12 @@ func (l *Lifecycle) Apply(ctx context.Context, raw []byte, managed []string, mem
 }
 
 func (l *Lifecycle) Close() error {
+	retiredErr := l.closeRetired()
 	if l.Core == nil {
-		return nil
+		return retiredErr
 	}
 	err := l.Core.Close()
 	l.Core = nil
-	return err
+	l.hot = nil
+	return errors.Join(retiredErr, err)
 }

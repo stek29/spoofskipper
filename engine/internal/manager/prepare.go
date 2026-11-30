@@ -3,6 +3,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ type prepared struct {
 	config     render.Config
 	candidates []policy.Candidate
 	members    map[string][]string
+	hot        engine.HotConfig
 	providers  *subs.Providers
 	snapshots  map[string]*subs.Snapshot
 	next       time.Time
@@ -30,7 +32,8 @@ type prepared struct {
 }
 
 func prepare(ctx context.Context, configDir string, cfg settings.Settings, p *subs.Providers, snapshots map[string]*subs.Snapshot, diagnostics bool) (*prepared, error) {
-	var merged any
+	var merged map[string]any
+	var subscriptions any
 	if p.Config.Configured() {
 		outputs := map[string]subs.Output{}
 		for tag, snapshot := range snapshots {
@@ -41,8 +44,9 @@ func prepare(ctx context.Context, configDir string, cfg settings.Settings, p *su
 		if err != nil {
 			return nil, err
 		}
+		subscriptions = merged
 	}
-	config, err := render.Render(ctx, render.Input{Template: filepath.Join(configDir, "sing.jsonnet"), Subscriptions: merged, ManagedSelectors: cfg.ManagedSelectors, Diagnostics: diagnostics})
+	config, err := render.Render(ctx, render.Input{Template: filepath.Join(configDir, "sing.jsonnet"), Subscriptions: subscriptions, ManagedSelectors: cfg.ManagedSelectors, Diagnostics: diagnostics})
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +61,33 @@ func prepare(ctx context.Context, configDir string, cfg settings.Settings, p *su
 	if err != nil {
 		return nil, err
 	}
-	return &prepared{raw: raw, config: config, candidates: candidates, members: members, providers: p, snapshots: snapshots}, nil
+	hot := engine.HotConfig{Config: config, ManagedSelectors: cfg.ManagedSelectors, SubscriptionTags: subscriptionOrigins(config, merged)}
+	return &prepared{raw: raw, config: config, candidates: candidates, members: members, hot: hot, providers: p, snapshots: snapshots}, nil
+}
+
+func subscriptionOrigins(config render.Config, merged map[string]any) map[string]bool {
+	definitions, _ := merged["outbounds"].([]any)
+	providerDefinitions := make(map[string][]byte, len(definitions))
+	for _, value := range definitions {
+		entry, _ := value.(map[string]any)
+		if tag, ok := entry["tag"].(string); ok && tag != "" {
+			if data, err := json.Marshal(entry); err == nil {
+				providerDefinitions[tag] = data
+			}
+		}
+	}
+	result := make(map[string]bool, len(providerDefinitions))
+	outbounds, _ := config["outbounds"].([]any)
+	for _, value := range outbounds {
+		entry, _ := value.(map[string]any)
+		tag, _ := entry["tag"].(string)
+		if expected, ok := providerDefinitions[tag]; ok {
+			if data, err := json.Marshal(entry); err == nil && bytes.Equal(data, expected) {
+				result[tag] = true
+			}
+		}
+	}
+	return result
 }
 
 func runtimeConfig(config render.Config) error {
@@ -198,9 +228,5 @@ func (f coreFactory) Start(ctx context.Context, raw []byte) (Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts, err := engine.Parse(f.ctx, raw)
-	if err != nil {
-		return nil, err
-	}
-	return engine.Start(f.ctx, opts)
+	return engine.StartConfig(f.ctx, raw)
 }

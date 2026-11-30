@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing/common/buf"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"github.com/stek29/spoofskipper/engine/internal/policy"
+)
+
+type testTrafficLeaf struct {
+	adapter.Outbound
+	tag  string
+	kind string
+}
+
+func (l *testTrafficLeaf) Tag() string          { return l.tag }
+func (l *testTrafficLeaf) Type() string         { return l.kind }
+func (*testTrafficLeaf) Dependencies() []string { return nil }
+
+type testTrafficStream struct {
+	net.Conn
+	read  *bytes.Reader
+	write bytes.Buffer
+}
+
+func (c *testTrafficStream) Read(p []byte) (int, error)  { return c.read.Read(p) }
+func (c *testTrafficStream) Write(p []byte) (int, error) { return c.write.Write(p) }
+
+type testTrafficPacket struct {
+	N.PacketConn
+	read  []byte
+	write []byte
+}
+
+func (c *testTrafficPacket) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	_, err := buffer.Write(c.read)
+	return M.Socksaddr{}, err
+}
+
+func (c *testTrafficPacket) WritePacket(buffer *buf.Buffer, _ M.Socksaddr) error {
+	c.write = append(c.write, buffer.Bytes()...)
+	buffer.Release()
+	return nil
+}
+
+func TestTrafficTrackersCountDirection(t *testing.T) {
+	var tracker TrafficTracker
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	leaf := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	key := policy.Key{Tag: "leaf", Digest: "definition"}
+	hooks.bind(leaf, policy.Candidate{Key: key})
+	// The router passes the selected group and the full chain. The bound key
+	// comes from the actual final leaf object, even when it is below a group.
+	group := &testTrafficLeaf{tag: "group", kind: "selector"}
+	metadata := adapter.InboundContext{Inbound: "tun", OutboundChain: []adapter.Outbound{group, leaf}}
+	stream := &testTrafficStream{read: bytes.NewReader([]byte("upload"))}
+	trackedStream := hooks.RoutedConnection(t.Context(), stream, metadata, nil, group)
+	packet := &testTrafficPacket{read: []byte("send")}
+	trackedPacket := hooks.RoutedPacketConnection(t.Context(), packet, metadata, nil, group)
+	flow := hooks.RoutedFlow(t.Context(), metadata, nil, leaf)
+	if flow == nil {
+		t.Fatal("resolved routed flow was skipped")
+	}
+	flow.AttachFlow(nil)
+	flow.FlowEstablished()
+	if len(tracker.Snapshot()) != 0 {
+		t.Fatal("idle streams, packets and flows must not create evidence")
+	}
+	data := make([]byte, 6)
+	if n, err := trackedStream.Read(data); err != nil || n != 6 || string(data) != "upload" {
+		t.Fatalf("stream read: %d bytes, %v", n, err)
+	}
+	if _, err := trackedStream.Write([]byte("download")); err != nil || stream.write.String() != "download" {
+		t.Fatal("stream write did not propagate")
+	}
+	buffer := buf.New()
+	if _, err := trackedPacket.ReadPacket(buffer); err != nil || string(buffer.Bytes()) != "send" {
+		buffer.Release()
+		t.Fatal("packet read did not propagate")
+	}
+	buffer.Release()
+	if err := trackedPacket.WritePacket(buf.As([]byte("reply")), M.Socksaddr{}); err != nil || string(packet.write) != "reply" {
+		t.Fatal("packet write did not propagate")
+	}
+	flow.CountForward(10)
+	flow.CountReverse(20)
+	flow.CloseFlow(0)
+	samples := tracker.Snapshot()
+	if len(samples) != 1 {
+		t.Fatalf("want one path, got %d", len(samples))
+	}
+	sample := samples[0]
+	if sample.Key != key || sample.PathDigest != policy.PathDigest(policy.PathIdentity{Key: key}) {
+		t.Fatal("sample did not match the final leaf definition/path")
+	}
+	if sample.UploadBytes != 20 || sample.DownloadBytes != 33 || sample.UploadPackets != 2 || sample.DownloadPackets != 2 {
+		t.Fatalf("wrong direction or count: %+v", sample)
+	}
+}
+
+func TestTrafficFreezesIdentityAcrossSameTagReplacement(t *testing.T) {
+	var tracker TrafficTracker
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	original := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	replacement := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	first := policy.Key{Tag: "leaf", Digest: "a"}
+	second := policy.Key{Tag: "leaf", Digest: "b"}
+	flowFor := func(leaf adapter.Outbound) adapter.InboundContext {
+		return adapter.InboundContext{Inbound: "tun", OutboundChain: []adapter.Outbound{leaf}}
+	}
+	hooks.bind(original, policy.Candidate{Key: first})
+	hooks.bind(original, policy.Candidate{Key: second})
+	oldFlow := hooks.RoutedFlow(t.Context(), flowFor(original), nil, original)
+	if oldFlow == nil {
+		t.Fatal("original flow did not bind")
+	}
+	if flow := hooks.RoutedFlow(t.Context(), flowFor(replacement), nil, replacement); flow != nil {
+		t.Fatal("a same-tag but unbound object inherited the old key")
+	}
+	hooks.bind(replacement, policy.Candidate{Key: second})
+	hooks.unbind(original)
+	if flow := hooks.RoutedFlow(t.Context(), flowFor(original), nil, original); flow != nil {
+		t.Fatal("retired object is still bound")
+	}
+	newFlow := hooks.RoutedFlow(t.Context(), flowFor(replacement), nil, replacement)
+	if newFlow == nil {
+		t.Fatal("replacement flow did not bind")
+	}
+	oldFlow.CountReverse(11)
+	newFlow.CountReverse(22)
+	samples := tracker.Snapshot()
+	if len(samples) != 2 || samples[0].Key != first || samples[0].DownloadBytes != 11 || samples[1].Key != second || samples[1].DownloadBytes != 22 {
+		t.Fatalf("same-tag generations mixed traffic: %+v", samples)
+	}
+	if samples[0].PathDigest == samples[1].PathDigest {
+		t.Fatal("different definitions shared a path identity")
+	}
+}
+
+func TestTrafficSkipsUnresolvedRoutes(t *testing.T) {
+	var tracker TrafficTracker
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	proxy := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	direct := &testTrafficLeaf{tag: UplinkTag, kind: "direct"}
+	detoured := &testTrafficLeaf{tag: "via", kind: "trojan"}
+	hooks.bind(proxy, policy.Candidate{Key: policy.Key{Tag: proxy.tag, Digest: "proxy"}})
+	hooks.bind(direct, policy.Candidate{Key: policy.Key{Tag: direct.tag, Digest: "direct"}})
+	hooks.bind(detoured, policy.Candidate{Key: policy.Key{Tag: detoured.tag, Digest: "via"}, Outbound: map[string]any{"detour": "group"}})
+	for _, metadata := range []adapter.InboundContext{
+		{Inbound: "tun"},
+		{OutboundChain: []adapter.Outbound{proxy}},
+		{Inbound: "tun", OutboundChain: []adapter.Outbound{direct}},
+		{Inbound: "tun", OutboundChain: []adapter.Outbound{detoured}},
+	} {
+		if flow := hooks.RoutedFlow(t.Context(), metadata, nil, proxy); flow != nil {
+			t.Fatal("unresolved, internal, direct, and detoured paths should be skipped")
+		}
+	}
+}
+
+func TestTrafficWindowBoundsAndConcurrentSnapshots(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	tracker := &TrafficTracker{clock: func() time.Time { return now }}
+	for i := 0; i <= trafficPathLimit; i++ {
+		key := policy.Key{Tag: fmt.Sprint(i), Digest: "definition"}
+		tracker.record(trafficPath{key: key}, trafficUpload, 1, false)
+	}
+	if got := len(tracker.Snapshot()); got != trafficPathLimit {
+		t.Fatalf("traffic path limit: got %d", got)
+	}
+	now = now.Add(trafficBucketCount * trafficBucketWidth)
+	if got := len(tracker.Snapshot()); got != 0 {
+		t.Fatalf("expired paths still produce traffic evidence: %d", got)
+	}
+	path := trafficPath{key: policy.Key{Tag: "new", Digest: "new"}}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 100 {
+				tracker.record(path, trafficDownload, 123, false)
+				_ = tracker.Snapshot()
+			}
+		})
+	}
+	wg.Wait()
+	samples := tracker.Snapshot()
+	if len(samples) != 1 || samples[0].DownloadBytes != 4*100*123 {
+		t.Fatalf("concurrent counters lost traffic: %+v", samples)
+	}
+	now = now.Add((trafficBucketCount - 1) * trafficBucketWidth)
+	tracker.record(path, trafficDownload, 55, false)
+	now = now.Add(trafficBucketWidth)
+	samples = tracker.Snapshot()
+	if len(samples) != 1 || samples[0].DownloadBytes != 55 {
+		t.Fatalf("individual buckets did not age out: %+v", samples)
+	}
+}
+
+func TestInstallTrafficTrackerBeforeStart(t *testing.T) {
+	ctx := RuntimeContext(context.Background(), false)
+	options, err := Parse(ctx, []byte(`{"outbounds":[{"type":"http","tag":"fixture","server":"127.0.0.1","server_port":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := newBox(ctx, options, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	var tracker TrafficTracker
+	key := policy.Key{Tag: "fixture", Digest: "definition"}
+	hooks := tracker.install(instance, []policy.Candidate{{Key: key}})
+	leaf, ok := instance.Outbound().Outbound(key.Tag)
+	if !ok {
+		t.Fatal("fixture outbound missing after box construction")
+	}
+	if _, bound := hooks.path(adapter.InboundContext{Inbound: "fixture", OutboundChain: []adapter.Outbound{leaf}}); !bound {
+		t.Fatal("tracker could not bind a constructed leaf before box start")
+	}
+}

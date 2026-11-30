@@ -1,6 +1,6 @@
 # spoofskipper engine
 
-A single Go binary that embeds upstream sing-box and runs the outbound
+A single Go binary that embeds sing-box and runs the outbound
 manager. It renders the existing Jsonnet configuration with go-jsonnet.
 
 This directory is a separate Go module licensed **GPL-3.0-or-later** (see
@@ -10,10 +10,11 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
 
 `spoofskipper serve` reads configuration from `/config` and stores state
 under `/data`. Use `-config-dir` and `-state-dir` to change those paths.
-It starts from the saved configuration when available. It checks a
-candidate before recreating the core, preserves selector choices and
-URLTest history across recreation, and restores the previous core if
-activation fails. The activation marker supports recovery on restart.
+It starts from the saved configuration when available. Eligible subscription
+changes replace proxy leaves and managed selector memberships together,
+preserving the core and its listeners. Other changes recreate the core,
+preserving selector choices and URLTest history, with rollback if activation
+fails. The activation marker supports recovery on restart.
 The manager runs policy and scheduled probes through in-process outbound
 dialers and stores measurement state under `/data`.
 
@@ -46,9 +47,21 @@ other origins are rejected, and fetches ignore proxy environment variables.
 
 The engine uses the existing measurement-file schema and retains compatible
 evidence. Parser output changes can reset an outbound's history at cutover.
-Upstream URLTest exposes its current choice without a synchronized snapshot;
-this limitation remains until the later fork phase. Managed selector writes
-use the stock selector API.
+The engine uses a small `stek29/sing-box` fork for atomic outbound/selector
+updates, independently owned leaf resources, and synchronized URLTest choices.
+Managed selectors keep their object identity across eligible updates.
+
+Hot updates require unchanged routing, DNS, endpoints and static configuration,
+and proven subscription ownership of every replaced leaf. Unknown references,
+unsafe resolver/detour paths and updates during an earlier drain use full
+recreation. After restart, saved routing runs immediately but hot updates wait
+for a verified render. Retired resources close after 30 seconds; plain TCP
+sockets can outlive an outbound's cleanup hooks.
+
+Passive traffic counters report recent user traffic against the exact outbound
+definition and resolved path. They omit ambiguous detours and do not count
+manager fetches or direct probes. Idle traffic is not failure evidence. These
+counters are observational; active probes continue to determine policy scores.
 
 ## Other commands
 
