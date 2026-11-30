@@ -20,6 +20,7 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
+	"github.com/stek29/spoofskipper/engine/internal/policy"
 )
 
 // Version is the embedded sing-box module version, for status output.
@@ -73,11 +74,11 @@ func coreError(ctx context.Context, err error, message string) error {
 	return errors.New(message)
 }
 
-func newBox(ctx context.Context, options option.Options) (*box.Box, error) {
+func newBox(ctx context.Context, options option.Options, enableUpdates bool) (*box.Box, error) {
 	if privateRuntime(ctx) {
 		options.Log = &option.LogOptions{Disabled: true}
 	}
-	return box.New(box.Options{Context: ctx, Options: options})
+	return box.New(box.Options{Context: ctx, Options: options, EnableOutboundUpdates: enableUpdates})
 }
 
 // WithBasePath makes the core resolve relative file paths (local rule-sets,
@@ -113,7 +114,7 @@ func LimitLogLevel(options *option.Options) bool {
 func Check(ctx context.Context, options option.Options) error {
 	ctx, cancel := context.WithCancel(service.ExtendContext(ctx))
 	defer cancel()
-	instance, err := newBox(ctx, options)
+	instance, err := newBox(ctx, options, false)
 	if err != nil {
 		return coreError(ctx, err, "core configuration check failed")
 	}
@@ -122,24 +123,36 @@ func Check(ctx context.Context, options option.Options) error {
 
 // Instance is one running sing-box box.
 type Instance struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	box    *box.Box
-	access sync.RWMutex
-	once   sync.Once
-	err    error
+	ctx     context.Context
+	cancel  context.CancelFunc
+	box     *box.Box
+	access  sync.RWMutex
+	traffic *trafficHooks
+	pending *preparedHotUpdate
+	retired map[*retiredHotLeaves]struct{}
+	once    sync.Once
+	err     error
 }
 
 // Start builds and starts an instance. A failed start leaves nothing running.
 // If parent is cancelled while starting (a termination signal), the
 // partially started instance is closed and the error wraps context.Canceled.
 func Start(parent context.Context, options option.Options) (*Instance, error) {
+	return start(parent, options, nil, false)
+}
+
+func start(parent context.Context, options option.Options, definitions []policy.Candidate, enableUpdates bool) (*Instance, error) {
 	ctx, cancel := context.WithCancel(service.ExtendContext(parent))
-	instance, err := newBox(ctx, options)
+	instance, err := newBox(ctx, options, enableUpdates)
 	if err != nil {
 		cancel()
 		return nil, coreError(ctx, fmt.Errorf("create: %w", err), "core creation failed")
 	}
+	tracker, _ := parent.Value(trafficTrackerContextKey{}).(*TrafficTracker)
+	if tracker == nil {
+		tracker = new(TrafficTracker)
+	}
+	traffic := tracker.install(instance, definitions)
 	err = parent.Err()
 	if err == nil {
 		err = instance.Start()
@@ -152,7 +165,7 @@ func Start(parent context.Context, options option.Options) (*Instance, error) {
 		cancel()
 		return nil, coreError(ctx, errors.Join(fmt.Errorf("start: %w", err), closeErr), "core start failed")
 	}
-	return &Instance{ctx: ctx, cancel: cancel, box: instance}, nil
+	return &Instance{ctx: ctx, cancel: cancel, box: instance, traffic: traffic}, nil
 }
 
 // Context is the instance's service context, for looking up its managers.
@@ -164,7 +177,14 @@ func (i *Instance) Close() error {
 		i.cancel()
 		i.access.Lock()
 		defer i.access.Unlock()
-		i.err = coreError(i.ctx, i.box.Close(), "core shutdown failed")
+		var cleanup error
+		if i.pending != nil {
+			cleanup = i.pending.abortLocked()
+		}
+		for old := range i.retired {
+			cleanup = errors.Join(cleanup, old.closeLocked())
+		}
+		i.err = errors.Join(cleanup, coreError(i.ctx, i.box.Close(), "core shutdown failed"))
 	})
 	return i.err
 }

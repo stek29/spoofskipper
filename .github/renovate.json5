@@ -8,7 +8,8 @@
     "custom.regex",
     "docker-compose",
     "github-actions",
-    "dockerfile"
+    "dockerfile",
+    "gomod"
   ],
   "customManagers": [
     {
@@ -88,6 +89,20 @@
     "enabled": false
   },
   "packageRules": [
+    {
+      "matchManagers": ["gomod"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/stek29/sing-box"],
+      "enabled": true,
+      "ignoreUnstable": false,
+      "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+-ss\\.\\d+$/",
+      "prBodyNotes": [
+        "Bump `VERSION_ENGINE` in `.env` after tests pass so the updated engine image is published."
+      ]
+    },
     {
       "matchManagers": [
         "docker-compose"
