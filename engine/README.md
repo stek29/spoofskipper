@@ -80,6 +80,8 @@ counters are observational; active probes continue to determine policy scores.
   provider succeeds.
 - `spoofskipper subs parse -prefix P`: parse a body from stdin as provider
   `P` and print the result (contains credentials; for parity checks).
+- `spoofskipper ruleset from-cidrs`: convert a newline-delimited CIDR list
+  from stdin to a sing-box source rule-set on stdout.
 - `warpgen`: unchanged, moved here from the repository root.
 
 The render, check, and run commands redact Jsonnet and sing-box errors
@@ -106,6 +108,64 @@ routing.
 Compared with the Python render, the Go render leaves out the loopback probe
 inbound and its routes, the revision outbound and the injected loopback Clash
 API. The manager controls the core in process.
+
+## Destination rule-sets
+
+Use the existing route-subnets CIDR build stage as converter input. The
+converter accepts IPv4 and IPv6 and skips blank lines and lines
+starting with `#`. It masks host bits, deduplicates entries, and sorts the
+canonical CIDRs. It rejects empty, invalid, or oversized lists. Write to a
+temporary destination first so a conversion error preserves the current
+rule-set:
+
+From the route-subnets checkout, with a prebuilt `cidrs.jsonl` and the
+`spoofskipper` binary on `PATH`:
+
+```bash
+(
+  set -o pipefail
+  python3 scripts/build_set.py cidrs.jsonl |
+    spoofskipper ruleset from-cidrs > local-ss-tcp1620.json.new &&
+    mv local-ss-tcp1620.json.new local-ss-tcp1620.json
+)
+```
+
+Put the resulting file in the configuration directory and declare its tag in
+`extra_rule_sets` in your `config.jsonnet`. Use `capture` to route matching
+traffic already entering the TUN. For example, use TCP ports 80 and 443 and
+UDP port 443 for `ss-tcp1620`, and all ports for `ss-telegram`:
+
+```jsonnet
+{
+  extra_rule_sets+: [
+    { tag: 'ss-tcp1620', type: 'local', format: 'source', path: 'local-ss-tcp1620.json' },
+    { tag: 'ss-telegram', type: 'local', format: 'source', path: 'local-ss-telegram.json' },
+  ],
+  capture: [
+    { rule_set: 'ss-tcp1620', network: 'tcp', port: [80, 443] },
+    { rule_set: 'ss-tcp1620', network: 'udp', port: [443] },
+    { rule_set: 'ss-telegram', outbound: 'telegram-selector' },
+  ],
+}
+```
+
+Each entry takes a `rule_set` tag or array of tags. `inbound` is a single TUN
+tag and defaults to `tun` in the shipped template. `outbound` names the
+outbound or selector to use and defaults to `tun_outbound` in Jsonnet. Direct `capture`
+entries also default `inbound` to `tun`, but require `outbound`. `network` is
+`tcp`, `udp`, or an array of those values. `port` is an array of integer port
+numbers. Omit these two filters to match all transports and ports.
+
+Capture entries form one ordered block before the first terminal default
+rule whose only match is an optional inbound restriction covering a captured
+TUN. Put explicit routing exceptions before that fallback. Without such a
+rule, capture is appended to `route.rules` and `route.final` remains the
+fallback. Logical rules are not interpreted as fallbacks.
+
+The Go engine expands `capture` to sing-box route rules. Host firewall and
+policy routing still determine which traffic reaches the TUN. Keep the
+existing router fw4 rules, ipsets, and SSH delivery until the OpenWrt phase
+implements kernel capture.
 
 ## Container image
 
