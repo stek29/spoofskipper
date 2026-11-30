@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // spoofskipper is the single-binary outbound manager with sing-box embedded.
-//
-// Phase 0 offers render, check and run; the manager loop comes in phase 2.
 package main
 
 import (
@@ -19,15 +17,18 @@ import (
 
 	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/render"
+	"github.com/stek29/spoofskipper/engine/internal/settings"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
 )
 
 const usage = `usage: spoofskipper <command> [flags]
 
 commands:
+  serve    manage sing-box, subscriptions, probes and selector policy
+  ctl      reload | refresh | status over the local control socket
   render   print the rendered sing-box configuration (contains secrets)
   check    render and build the configuration without starting it
-  run      render and run sing-box until SIGINT/SIGTERM (no manager yet)
+  run      render and run sing-box until SIGINT/SIGTERM (unmanaged)
   subs     refresh | bootstrap | parse: provider snapshots (see subs -h)
   version  print versions
 `
@@ -39,6 +40,10 @@ func main() {
 	}
 	var err error
 	switch command, args := os.Args[1], os.Args[2:]; command {
+	case "serve":
+		err = cmdServe(args)
+	case "ctl":
+		err = cmdCtl(args)
 	case "render":
 		err = cmdRender(args, os.Stdout)
 	case "check":
@@ -110,54 +115,22 @@ func renderConfig(ctx context.Context, f renderFlags) (render.Config, error) {
 // load_settings, invalid ownership settings mean no ownership rather than a
 // failed render: native selectors then keep their members and defaults.
 //
-// Only the fields that decide ownership are validated here; the rest of
-// load_settings (probe budgets, URLs, weights) is ported with the manager in
-// phase 2, and an error there will then also drop ownership.
+// Every manager setting is validated before granting selector ownership.
 func managedSelectors(configDir string) []string {
-	data, err := os.ReadFile(filepath.Join(configDir, "local-manager.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	managed, ok := ownership(data)
-	if err != nil || !ok {
+	cfg, err := settings.Load(configDir)
+	if err != nil {
 		fmt.Fprintln(os.Stderr, `{"event":"settings_invalid","managed_selectors":[]}`)
 		return nil
 	}
-	return managed
+	return cfg.ManagedSelectors
 }
 
 // ownership mirrors the managed_selectors checks of Python's load_settings:
 // an object; probes_enabled a bool; managed_selectors a list of distinct
 // non-empty strings, which requires probes_enabled.
 func ownership(data []byte) ([]string, bool) {
-	var settings map[string]json.RawMessage
-	if json.Unmarshal(data, &settings) != nil || settings == nil {
-		return nil, false
-	}
-	probes := false
-	if raw, ok := settings["probes_enabled"]; ok && json.Unmarshal(raw, &probes) != nil {
-		return nil, false
-	}
-	var entries []any
-	if raw, ok := settings["managed_selectors"]; ok {
-		if json.Unmarshal(raw, &entries) != nil || entries == nil {
-			return nil, false
-		}
-	}
-	managed := make([]string, 0, len(entries))
-	seen := map[string]bool{}
-	for _, entry := range entries {
-		name, ok := entry.(string)
-		if !ok || name == "" || seen[name] {
-			return nil, false
-		}
-		seen[name] = true
-		managed = append(managed, name)
-	}
-	if len(managed) > 0 && !probes {
-		return nil, false
-	}
-	return managed, true
+	cfg, err := settings.Parse(data)
+	return cfg.ManagedSelectors, err == nil
 }
 
 func cmdRender(args []string, out io.Writer) error {
