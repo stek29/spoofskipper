@@ -19,8 +19,10 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
   manager, refresh or probes yet; for experiments only.
 - `warpgen`: unchanged, moved here from the repository root.
 
-Errors from Jsonnet and sing-box are suppressed unless `-diagnostics` is
-given, because they can quote private values.
+Errors from Jsonnet and sing-box, Jsonnet `std.trace` output and sing-box
+`debug`/`trace` logs (capped at `info`) are suppressed unless `-diagnostics`
+is given, because they can quote private values. Relative paths in the core
+configuration resolve against `-config-dir`, and a render is bounded at 60 s.
 
 Compared with the Python render, the Go render leaves out the loopback probe
 inbound and its routes, the revision outbound and the injected loopback Clash

@@ -10,6 +10,7 @@ package render
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/google/go-jsonnet"
 )
@@ -31,6 +33,13 @@ const SubscriptionsExtVar = "subscription_outbounds"
 
 // ErrRenderFailed hides Jsonnet diagnostics, which may quote secrets.
 var ErrRenderFailed = errors.New("jsonnet render failed (diagnostics suppressed to protect secrets)")
+
+// Timeout bounds one Jsonnet evaluation, like the Python manager's 60 s
+// subprocess timeout.
+const Timeout = 60 * time.Second
+
+// ErrRenderTimeout reports an evaluation that exceeded Timeout.
+var ErrRenderTimeout = errors.New("jsonnet render timed out")
 
 // Config is a rendered sing-box configuration as a generic JSON tree. Numbers
 // are kept as json.Number so nothing is rounded before sing-box parses them.
@@ -53,8 +62,8 @@ type Input struct {
 }
 
 // Render evaluates the template and applies the manager's rewrites.
-func Render(in Input) (Config, error) {
-	config, err := Evaluate(in)
+func Render(ctx context.Context, in Input) (Config, error) {
+	config, err := Evaluate(ctx, in)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +76,10 @@ func Render(in Input) (Config, error) {
 	return config, nil
 }
 
-// Evaluate runs Jsonnet only, without rewrites or validation.
-func Evaluate(in Input) (Config, error) {
+// Evaluate runs Jsonnet only, without rewrites or validation. It returns
+// when ctx is cancelled or Timeout passes; go-jsonnet cannot be interrupted,
+// so the abandoned evaluation finishes in the background and is discarded.
+func Evaluate(ctx context.Context, in Input) (Config, error) {
 	template, err := filepath.Abs(in.Template)
 	if err != nil {
 		return nil, err
@@ -94,14 +105,31 @@ func Evaluate(in Input) (Config, error) {
 	}
 	vm.Importer(importer)
 	vm.ExtCode(SubscriptionsExtVar, string(extCode))
-	output, err := vm.EvaluateFile(template)
-	if err != nil {
-		if in.Diagnostics {
-			return nil, err
-		}
-		return nil, ErrRenderFailed
+	type result struct {
+		output string
+		err    error
 	}
-	return Decode([]byte(output))
+	done := make(chan result, 1)
+	go func() {
+		output, err := vm.EvaluateFile(template)
+		done <- result{output, err}
+	}()
+	timer := time.NewTimer(Timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, ErrRenderTimeout
+	case r := <-done:
+		if r.err != nil {
+			if in.Diagnostics {
+				return nil, r.err
+			}
+			return nil, ErrRenderFailed
+		}
+		return Decode([]byte(r.output))
+	}
 }
 
 // Decode parses a JSON object, keeping numbers exact.

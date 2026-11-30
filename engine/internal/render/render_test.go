@@ -3,12 +3,16 @@
 package render
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func decode(t *testing.T, text string) Config {
@@ -47,6 +51,10 @@ func TestValidateRejects(t *testing.T) {
 		"duplicate tag":  `[{"tag": "x", "type": "direct"}, {"tag": "x", "type": "direct"}]`,
 		"missing tag":    `[{"type": "direct"}]`,
 		"numeric tag":    `[{"tag": 1, "type": "direct"}]`,
+		"null entry":     `[null]`,
+		"numeric member": `[{"tag": "a", "type": "direct"}, {"tag": "x", "type": "selector", "outbounds": ["a", 42]}]`,
+		"member string":  `[{"tag": "a", "type": "direct"}, {"tag": "x", "type": "selector", "outbounds": "a"}]`,
+		"numeric detour": `[{"tag": "a", "type": "direct", "detour": 1}]`,
 		"bad default":    `[{"tag": "a", "type": "direct"}, {"tag": "b", "type": "direct"}, {"tag": "x", "type": "selector", "outbounds": ["a"], "default": "b"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -66,6 +74,20 @@ const handoff = `{"outbounds": [
   {"type": "selector", "tag": "proxy_deepmind", "outbounds": ["p_best", "a", "b"]},
   {"type": "direct", "tag": "direct"}
 ]}`
+
+func TestValidateRejectsMalformedSections(t *testing.T) {
+	for _, text := range []string{`{"outbounds": {}}`, `{"outbounds": null}`, `{"endpoints": [1]}`} {
+		if err := Validate(decode(t, text)); err == nil {
+			t.Errorf("%s: expected an error", text)
+		}
+	}
+	if err := Validate(decode(t, `{"outbounds": [{"tag": "a", "type": "direct", "detour": null, "default": null}]}`)); err != nil {
+		t.Errorf("null detour/default are fine: %v", err)
+	}
+	if err := Validate(decode(t, `{}`)); err != nil {
+		t.Errorf("absent sections are fine: %v", err)
+	}
+}
 
 func TestFlattenOnlyOwnedSelectors(t *testing.T) {
 	native := decode(t, handoff)
@@ -104,6 +126,12 @@ func TestFlattenRejects(t *testing.T) {
 	if err := FlattenManagedSelectors(withDirect, []string{"proxy_main"}); err == nil {
 		t.Error("direct member: expected an error")
 	}
+	numeric := decode(t, handoff)
+	main = outbound(numeric, "proxy_main")
+	main["outbounds"] = append(main["outbounds"].([]any), json.Number("42"))
+	if err := FlattenManagedSelectors(numeric, []string{"proxy_main"}); err == nil {
+		t.Error("numeric member: expected an error before rewriting")
+	}
 	untagged := decode(t, handoff)
 	untagged["outbounds"] = append(untagged["outbounds"].([]any), map[string]any{"type": "vless"})
 	if err := FlattenManagedSelectors(untagged, []string{"proxy_main"}); err == nil {
@@ -141,7 +169,7 @@ func TestEvaluateServesSubscriptionsFromMemory(t *testing.T) {
 		"local-subs.json": `{"outbounds": [{"type": "direct", "tag": "on-disk"}], "groups": {}}`,
 	})
 	subs := map[string]any{"outbounds": []any{map[string]any{"type": "vless", "tag": "p_🇩🇪 x"}}, "groups": map[string]any{}}
-	config, err := Render(Input{Template: filepath.Join(dir, "sing.jsonnet"), Subscriptions: subs, ManagedSelectors: []string{"all"}})
+	config, err := Render(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Subscriptions: subs, ManagedSelectors: []string{"all"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +180,7 @@ func TestEvaluateServesSubscriptionsFromMemory(t *testing.T) {
 		t.Fatalf("ext var: %v", config["ext_count"])
 	}
 	// Without providers the directory renders as is and the ext var is empty.
-	config, err = Render(Input{Template: filepath.Join(dir, "sing.jsonnet")})
+	config, err = Render(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,11 +192,11 @@ func TestEvaluateServesSubscriptionsFromMemory(t *testing.T) {
 func TestEvaluateHidesDiagnostics(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"sing.jsonnet": `{secret: 'hunter2'} + error 'hunter2'`})
-	_, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet")})
+	_, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")})
 	if err != ErrRenderFailed {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err == nil || err == ErrRenderFailed {
+	if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err == nil || err == ErrRenderFailed {
 		t.Fatalf("diagnostics: got %v", err)
 	}
 }
@@ -179,7 +207,7 @@ func TestEvaluateHidesTraces(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"sing.jsonnet": `std.trace('hunter2', {outbounds: []})`})
 	stderr := captureStderr(t, func() {
-		if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet")}); err != nil {
+		if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -187,7 +215,7 @@ func TestEvaluateHidesTraces(t *testing.T) {
 		t.Fatalf("trace leaked: %q", stderr)
 	}
 	stderr = captureStderr(t, func() {
-		if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err != nil {
+		if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err != nil {
 			t.Error(err)
 		}
 	})
@@ -209,4 +237,28 @@ func captureStderr(t *testing.T, run func()) string {
 	writer.Close()
 	data, _ := io.ReadAll(reader)
 	return string(data)
+}
+
+func TestEvaluateHonoursCancellation(t *testing.T) {
+	dir := t.TempDir()
+	// Importing from a FIFO with no writer blocks the evaluation without
+	// using CPU or memory, standing in for an expensive template.
+	if err := syscall.Mkfifo(filepath.Join(dir, "blocked.json"), 0o600); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	writeFiles(t, dir, map[string]string{"sing.jsonnet": `import 'blocked.json'`})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := Evaluate(ctx, Input{Template: filepath.Join(dir, "sing.jsonnet")}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("returned after %v", elapsed)
+	}
+	// Unblock the abandoned evaluation so it does not outlive the test.
+	if writer, err := os.OpenFile(filepath.Join(dir, "blocked.json"), os.O_WRONLY, 0); err == nil {
+		writer.WriteString("{}")
+		writer.Close()
+	}
 }

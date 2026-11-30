@@ -80,7 +80,7 @@ func parseRenderFlags(name string, args []string) (renderFlags, error) {
 }
 
 // renderConfig renders like the Python manager does from saved snapshots.
-func renderConfig(f renderFlags) (render.Config, error) {
+func renderConfig(ctx context.Context, f renderFlags) (render.Config, error) {
 	specs, err := subs.ReadSpecs(f.configDir)
 	if err != nil {
 		return nil, err
@@ -95,7 +95,7 @@ func renderConfig(f renderFlags) (render.Config, error) {
 			return nil, err
 		}
 	}
-	return render.Render(render.Input{
+	return render.Render(ctx, render.Input{
 		Template:         filepath.Join(f.configDir, "sing.jsonnet"),
 		Subscriptions:    merged,
 		ManagedSelectors: managedSelectors(f.configDir),
@@ -162,7 +162,7 @@ func cmdRender(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	config, err := renderConfig(f)
+	config, err := renderConfig(context.Background(), f)
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func cmdRender(args []string, out io.Writer) error {
 }
 
 func parsed(parent context.Context, f renderFlags) (context.Context, []byte, error) {
-	config, err := renderConfig(f)
+	config, err := renderConfig(parent, f)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -209,6 +209,9 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return checkError("parse", err, f.diagnostics)
 	}
+	if !f.diagnostics && engine.LimitLogLevel(&options) {
+		logLimited()
+	}
 	if err := engine.Check(ctx, options); err != nil {
 		return checkError("check", err, f.diagnostics)
 	}
@@ -227,11 +230,17 @@ func cmdRun(args []string) error {
 	defer cancel()
 	ctx, raw, err := parsed(stop, f)
 	if err != nil {
+		if stop.Err() != nil {
+			return errors.New("interrupted during render")
+		}
 		return err
 	}
 	options, err := engine.Parse(ctx, raw)
 	if err != nil {
 		return checkError("parse", err, f.diagnostics)
+	}
+	if !f.diagnostics && engine.LimitLogLevel(&options) {
+		logLimited()
 	}
 	instance, err := engine.Start(ctx, options)
 	if err != nil {
@@ -241,7 +250,16 @@ func cmdRun(args []string) error {
 		return checkError("start", err, f.diagnostics)
 	}
 	<-stop.Done()
+	// A second signal now takes the default path, so a hung close can still
+	// be interrupted.
+	cancel()
 	return instance.Close()
+}
+
+// logLimited reports that the core's debug output, which can quote private
+// values, was kept behind -diagnostics like its errors.
+func logLimited() {
+	fmt.Fprintln(os.Stderr, `{"event":"log_level_limited","level":"info","reason":"debug logs need -diagnostics"}`)
 }
 
 // checkError hides sing-box's message unless diagnostics were requested,

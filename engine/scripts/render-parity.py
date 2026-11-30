@@ -41,15 +41,17 @@ def python_render(config_dir, state_dir):
         settings = Settings()  # the manager's settings_invalid fallback
     providers = Providers(config_dir, state_dir, settings, lambda *a, **k: None)
     snapshots = dict(providers.snapshots)
-    # Record the template's own experimental section before ensure_clash_api
-    # injects the loopback API, and restore it afterwards: the injection may
+    # Record the template's own experimental section and whether it had
+    # outbounds before ensure_clash_api injects the loopback API (and the
+    # revision marker is appended), and restore them afterwards: the injection may
     # replace an empty controller or keep a template secret, so popping the
     # injected keys would not give back what the template rendered.
     before = []
     inject = compiler.ensure_clash_api
 
     def record(config, port, secret):
-        before.append(copy.deepcopy(config['experimental']) if 'experimental' in config else MISSING)
+        before.append((copy.deepcopy(config['experimental']) if 'experimental' in config else MISSING,
+                       'outbounds' in config))
         inject(config, port, secret)
 
     compiler.ensure_clash_api = record
@@ -64,10 +66,14 @@ def python_render(config_dir, state_dir):
                            if not o['tag'].startswith(compiler.REVISION_PREFIX)]
     if len(before) != 1:
         sys.exit('python render did not call ensure_clash_api exactly once')
-    if before[0] is MISSING:
+    experimental, had_outbounds = before[0]
+    if experimental is MISSING:
         config.pop('experimental', None)
     else:
-        config['experimental'] = before[0]
+        config['experimental'] = experimental
+    # The revision marker may have created the outbounds list by itself.
+    if not had_outbounds and not config['outbounds']:
+        del config['outbounds']
     return config
 
 

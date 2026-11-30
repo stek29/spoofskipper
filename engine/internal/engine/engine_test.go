@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sagernet/sing-box/option"
 )
 
 // Every protocol the subscriptions and private config use must build with
@@ -84,5 +86,22 @@ func TestStartCancelledClosesInstance(t *testing.T) {
 	cancel()
 	if _, err := Start(parent, options); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLimitLogLevel(t *testing.T) {
+	for level, want := range map[string]string{"trace": "info", "debug": "info", "": "", "info": "info", "warn": "warn"} {
+		options, err := Parse(BaseContext(context.Background()), []byte(`{"log": {"level": "`+level+`"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := LimitLogLevel(&options)
+		if options.Log.Level != want || changed != (level != want) {
+			t.Errorf("%q: got %q %v", level, options.Log.Level, changed)
+		}
+	}
+	var empty option.Options
+	if LimitLogLevel(&empty) {
+		t.Error("no log section: nothing to change")
 	}
 }

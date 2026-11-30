@@ -58,6 +58,22 @@ func Parse(ctx context.Context, raw []byte) (option.Options, error) {
 	return json.UnmarshalExtendedContext[option.Options](ctx, raw)
 }
 
+// LimitLogLevel raises a trace or debug core log level to info and reports
+// whether it did. Debug messages quote private values verbatim (remote
+// rule-set URLs with tokens, for example), so they are only allowed with
+// diagnostics.
+func LimitLogLevel(options *option.Options) bool {
+	if options.Log == nil {
+		return false
+	}
+	switch options.Log.Level {
+	case "trace", "debug":
+		options.Log.Level = "info"
+		return true
+	}
+	return false
+}
+
 // Check builds and closes an instance without starting it, which is what
 // `sing-box check` does.
 func Check(ctx context.Context, options option.Options) error {

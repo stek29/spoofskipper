@@ -22,8 +22,12 @@ type Graph struct {
 // NewGraph indexes outbounds and endpoints, rejecting missing and duplicate
 // tags.
 func NewGraph(config Config) (*Graph, error) {
+	entries, err := graphEntries(config)
+	if err != nil {
+		return nil, err
+	}
 	g := &Graph{Entries: map[string]map[string]any{}}
-	for _, entry := range append(objects(config["outbounds"]), objects(config["endpoints"])...) {
+	for _, entry := range entries {
 		tag, _ := entry["tag"].(string)
 		if tag == "" {
 			return nil, errors.New("outbound/endpoint without a string tag")
@@ -35,6 +39,51 @@ func NewGraph(config Config) (*Graph, error) {
 		g.order = append(g.order, tag)
 	}
 	return g, nil
+}
+
+// graphEntries returns the outbounds and endpoints, rejecting malformed
+// shapes that the lenient readers below would otherwise skip: a section that
+// is not a list, an entry that is not an object, and members, detours or
+// defaults that are not strings.
+func graphEntries(config Config) ([]map[string]any, error) {
+	var entries []map[string]any
+	for _, section := range []string{"outbounds", "endpoints"} {
+		value, present := config[section]
+		if !present {
+			continue
+		}
+		list, ok := value.([]any)
+		if !ok {
+			return nil, errors.New("outbounds and endpoints must be lists of objects")
+		}
+		for _, item := range list {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				return nil, errors.New("outbounds and endpoints must be lists of objects")
+			}
+			if members, present := entry["outbounds"]; present {
+				list, ok := members.([]any)
+				if !ok {
+					return nil, errors.New("group members must be a list of tags")
+				}
+				for _, member := range list {
+					if _, ok := member.(string); !ok {
+						return nil, errors.New("group members must be a list of tags")
+					}
+				}
+			}
+			for _, key := range []string{"detour", "default"} {
+				// null is accepted like Python's falsy checks.
+				if value := entry[key]; value != nil {
+					if _, ok := value.(string); !ok {
+						return nil, errors.New("detour and default must be tags")
+					}
+				}
+			}
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
 // Dependencies are the members of a group and the detour of any entry.

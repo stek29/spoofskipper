@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -66,7 +67,7 @@ func TestInvalidSettingsKeepNativeSelectors(t *testing.T) {
 		"local-subs.json":    `{"outbounds": [{"type": "vless", "tag": "a"}, {"type": "vless", "tag": "b"}], "groups": {}}`,
 		"local-manager.json": `{"probes_enabled": true, "managed_selectors": ["main", "main"]}`,
 	})
-	config, err := renderConfig(renderFlags{configDir: dir, stateDir: t.TempDir()})
+	config, err := renderConfig(context.Background(), renderFlags{configDir: dir, stateDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,7 @@ func TestEmptyProviderListRendersOnDiskSubscriptions(t *testing.T) {
 		"local-subs.json":        `{"outbounds": [{"type": "vless", "tag": "a"}], "groups": {}}`,
 		"local-subs-config.json": `{"subscriptions": []}`,
 	})
-	config, err := renderConfig(renderFlags{configDir: dir, stateDir: t.TempDir()})
+	config, err := renderConfig(context.Background(), renderFlags{configDir: dir, stateDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
