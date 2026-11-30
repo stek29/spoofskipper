@@ -3,7 +3,6 @@ on:
   push:
     paths: &paths
       - 'engine/**'
-      - 'sing-box/manager/**'
       - 'config/sing/sing.jsonnet'
       - '.github/workflows/engine.yml'
   pull_request:
@@ -25,22 +24,6 @@ jobs:
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: make vet
       - run: make test
-  parity:
-    # The Go render must equal the Python manager's for the same inputs.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: engine/go.mod
-          cache-dependency-path: engine/go.sum
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - run: python3 -m unittest discover -s engine/scripts -p 'test_*.py'
-      - run: sudo apt-get update && sudo apt-get install -y jsonnet
-      - run: make -C engine build
-      - run: python3 engine/scripts/render-parity.py --go-binary engine/bin/spoofskipper --fixture engine/testdata/parity
   build:
     runs-on: ubuntu-latest
     steps:

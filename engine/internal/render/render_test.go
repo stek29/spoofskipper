@@ -41,7 +41,6 @@ func outbound(config Config, tag string) map[string]any {
 	return nil
 }
 
-// Cases from sing-box/manager/tests/unit/test_compiler.py test_graph_validation.
 func TestValidateRejects(t *testing.T) {
 	for name, outbounds := range map[string]string{
 		"self cycle":     `[{"tag": "x", "type": "selector", "outbounds": ["x"]}]`,
@@ -65,7 +64,6 @@ func TestValidateRejects(t *testing.T) {
 	}
 }
 
-// A config like test_compiler.py's handoff fixture.
 const handoff = `{"outbounds": [
   {"type": "vless", "tag": "a"},
   {"type": "vless", "tag": "b"},

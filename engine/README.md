@@ -85,8 +85,7 @@ candidate's count, reason and current deadline. A deferral can end early.
 
 - `spoofskipper render`: renders `sing.jsonnet` from `-config-dir` (default
   `/config`) with the merged provider snapshots from `-state-dir` (default
-  `/data`), as the Python manager would, and prints the result. The output
-  contains credentials.
+  `/data`) and prints the result. The output contains credentials.
 - `spoofskipper check`: render, then build the sing-box instance without
   starting it (`sing-box check`).
 - `spoofskipper run`: render and run the core until SIGINT/SIGTERM in
@@ -97,7 +96,7 @@ candidate's count, reason and current deadline. A deferral can end early.
 - `spoofskipper subs bootstrap`: the same, but writes nothing unless every
   provider succeeds.
 - `spoofskipper subs parse -prefix P`: parse a body from stdin as provider
-  `P` and print the result (contains credentials; for parity checks).
+  `P` and print the result without fetching. The output contains credentials.
 - `spoofskipper ruleset from-cidrs`: convert a newline-delimited CIDR list
   from stdin to a sing-box source rule-set on stdout.
 - `warpgen`: unchanged, moved here from the repository root.
@@ -122,10 +121,6 @@ Regexes use Go's
 lookarounds and backreferences are not supported. Templates support `{field}`
 only. Standalone `subs` commands fetch directly using the host's default
 routing.
-
-Compared with the Python render, the Go render leaves out the loopback probe
-inbound and its routes, the revision outbound and the injected loopback Clash
-API. The manager controls the core in process.
 
 ## Destination rule-sets
 
@@ -204,38 +199,22 @@ docker build -t spoofskipper-engine:local .
 docker run --rm --network none spoofskipper-engine:local version
 ```
 
-Phase 2 prepares this image for the rasputin cutover. The existing
-`sing-box` image remains available for rollback. Production cutover
-requires separate approval.
+When rolling back to the Python manager, use the saved `sing-box` image
+digest with the matching deployment definition and configuration and state
+backups.
 
 ## Build and test
 
 ```sh
 make build    # bin/spoofskipper for this machine
 make cross    # static linux/arm64 and linux/amd64 binaries
+make vet      # go vet with the sing-box build tags
 make test     # go test -race with the sing-box build tags
 ```
 
 sing-box needs its release tags and `-checklinkname=0`; the Makefile sets
 them. `with_gvisor` is needed by the WireGuard (WARP) endpoint.
 
-`scripts/render-parity.py` compares the Go render with the Python manager's,
-printing only differing JSON paths:
-
-```sh
-python3 scripts/render-parity.py --go-binary bin/spoofskipper --fixture testdata/parity
-python3 scripts/render-parity.py --go-binary bin/spoofskipper \
-  --config-dir ../config/sing --state-dir ../data
-```
-
-`scripts/subs-parity.py` fetches each configured provider once and compares
-the Python and Go parsers on the same body. It reports per-provider counts
-of tags seen on each side and differing outbound JSON paths for shared
-tags. It intentionally always exits zero; inspect the report for differences
-or providers that could not be compared. For an offline comparison, pass
-`--bodies DIR`. Without it, the
-script sends the configured subscription URLs and headers:
-
-```sh
-python3 scripts/subs-parity.py --go-binary bin/spoofskipper --config-dir ../config/sing
-```
+The Go tests cover rendering the shipped Jsonnet template from synthetic
+saved provider snapshots and parsing a subscription body from stdin. These
+tests run offline with no private configuration.

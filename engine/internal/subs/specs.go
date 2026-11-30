@@ -76,7 +76,7 @@ func ReadConfig(configDir string) (Config, error) {
 				return Config{}, errors.New("provider prefixes must be unique")
 			}
 		} else {
-			entry["prefix"] = "" // the sing-subs default, as setdefault does
+			entry["prefix"] = ""
 		}
 		if _, err := transform.ReadHeaders(entry["headers"]); err != nil {
 			return Config{}, err
