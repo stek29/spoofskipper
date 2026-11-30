@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
 
 // provider serves one subscription per path: /a, /b, ... A handler that is
@@ -276,34 +278,59 @@ func TestInvalidRefreshSecondsRejected(t *testing.T) {
 	}
 }
 
-// Python: test_parser_output_matches_golden_all_protocols.
-func TestParserGolden(t *testing.T) {
-	data, err := os.ReadFile("../../../sing-box/manager/tests/fixtures/parser-golden.json")
-	if err != nil {
-		t.Fatal(err)
+func TestParserProviderTags(t *testing.T) {
+	const links = "vless://uuid@localhost:443?security=reality&pbk=public&sid=01#vl\n" +
+		"trojan://secret@localhost:443?security=tls&type=ws&path=%2F#tr\n" +
+		"ss://YWVzLTEyOC1nY206cGFzcw==@localhost:443#ss\n" +
+		"vmess://eyJhZGQiOiAibG9jYWxob3N0IiwgInBvcnQiOiAiNDQzIiwgImlkIjogInV1aWQiLCAicHMiOiAidm0ifQ==\n" +
+		"hy2://pass@localhost:443?sni=example.test#hy\n" +
+		"hysteria2://pass@localhost:443?obfs=salamander&obfs-password=x#hyb"
+	want := [][2]string{
+		{"a_vl", "vless"}, {"a_tr", "trojan"}, {"a_ss", "shadowsocks"},
+		{"a_vm", "vmess"}, {"a_hy", "hysteria2"}, {"a_hyb", "hysteria2"},
 	}
-	var golden struct {
-		Body   string          `json:"body"`
-		Spec   map[string]any  `json:"spec"`
-		Output json.RawMessage `json:"output"`
-	}
-	if err := json.Unmarshal(data, &golden); err != nil {
-		t.Fatal(err)
-	}
-	for _, encoded := range []string{golden.Body, base64.StdEncoding.EncodeToString([]byte(golden.Body))} {
+	for _, encoded := range []string{links, base64.StdEncoding.EncodeToString([]byte(links))} {
 		f := newFixture(t, "a")
 		f.served.set("a", body(encoded))
-		spec := golden.Spec
-		spec["url"] = f.server.URL + "/a"
-		f.specs = map[string]any{"subscriptions": []any{spec}, "outbound_settings": map[string]any{"global": map[string]any{"connect_timeout": "5s"}}}
+		f.spec(0)["tag_template"] = "{prefix}_{name}"
 		f.writeSpecs()
 		pending := f.refresh(f.providers(), nil, false)
 		if pending["a"] == nil {
 			t.Fatalf("refresh failed: %v", f.events)
 		}
-		if got, want := canonical(t, pending["a"].Output), canonical(t, golden.Output); got != want {
-			t.Fatalf("output differs from golden:\n%s\n%s", got, want)
+		outbounds := pending["a"].Output.Outbounds
+		if len(outbounds) != len(want) {
+			t.Fatalf("got %d outbounds, want %d", len(outbounds), len(want))
 		}
+		for i, outbound := range outbounds {
+			if outbound["tag"] != want[i][0] || outbound["type"] != want[i][1] {
+				t.Errorf("outbound %d: got tag/type %q/%q, want %q/%q",
+					i, outbound["tag"], outbound["type"], want[i][0], want[i][1])
+			}
+		}
+	}
+}
+
+func TestParserProviderWarningsAndExcludedXHTTP(t *testing.T) {
+	options, err := transform.ParseOptions(map[string]any{"url": "https://example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const input = "vless://uuid@localhost:443?type=xhttp#excluded\n" +
+		"trojan://secret@localhost:443?private-parameter=private-value#usable"
+	calls := 0
+	output, err := ParseBody(input, options, func(event string, fields map[string]any) {
+		calls++
+		if event != "subscription_link_warnings" || !reflect.DeepEqual(fields, map[string]any{"count": 1}) {
+			t.Errorf("unexpected warning event %q with fields %v", event, fields)
+		}
+	})
+	if err != nil || len(output.Outbounds) != 1 || output.Outbounds[0]["tag"] != "usable" || calls != 1 {
+		t.Fatalf("got %d outbounds, %d warning events and error %v", len(output.Outbounds), calls, err)
+	}
+	options.ExcludeTransportTypes = nil
+	if _, err := ParseBody(input, options, nil); err == nil || !strings.Contains(err.Error(), "xhttp") {
+		t.Fatalf("want xHTTP refusal, got %v", err)
 	}
 }
 

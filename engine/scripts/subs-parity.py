@@ -13,6 +13,7 @@ prefixes' URLs: subscriptions carry credentials.
   subs-parity.py --go-binary engine/bin/spoofskipper --config-dir config/sing
 """
 import argparse
+from collections import defaultdict
 import json
 import subprocess
 import sys
@@ -32,6 +33,8 @@ def diff_paths(a, b, path='$'):
                                        and not isinstance(a, bool) and not isinstance(b, bool)):
         return [path]
     if isinstance(a, dict):
+        if path.endswith('.headers'):
+            return [] if a == b else [f'{path}.*']
         paths = []
         for key in sorted(a.keys() | b.keys()):
             if key not in a or key not in b:
@@ -59,9 +62,30 @@ def go_output(binary, config_dir, prefix, body):
     result = subprocess.run([binary, 'subs', 'parse', '-config-dir', str(config_dir), '-prefix', prefix],
                             input=body.encode(), capture_output=True, timeout=60)
     if result.returncode:
-        # stderr may hold unsupported-entry counts only; errors never quote input.
-        raise RuntimeError(f'go exited {result.returncode}: {result.stderr.decode(errors="replace").strip()[-300:]}')
+        raise RuntimeError(f'go exited {result.returncode}')
     return json.loads(result.stdout)
+
+
+def outbounds_by_tag(output):
+    grouped = defaultdict(list)
+    for outbound in output['outbounds']:
+        grouped[outbound['tag']].append(outbound)
+    return grouped
+
+
+def report(label, expected, actual):
+    python_tags = outbounds_by_tag(expected)
+    go_tags = outbounds_by_tag(actual)
+    shared = python_tags.keys() & go_tags.keys()
+    print(f'{label}: tags only-in-Python={len(python_tags.keys() - go_tags.keys())}, '
+          f'only-in-Go={len(go_tags.keys() - python_tags.keys())}, both={len(shared)}')
+    paths = set()
+    for tag in shared:
+        # Keep duplicate-tag outbounds in provider order and report a count
+        # difference even when the shared occurrences match.
+        paths.update(diff_paths(python_tags[tag], go_tags[tag], '$.outbounds[shared-tag]'))
+    for path in sorted(paths):
+        print(f'  {path}')
 
 
 def main():
@@ -70,9 +94,15 @@ def main():
     args.add_argument('--config-dir', required=True, type=Path)
     args.add_argument('--bodies', type=Path, help='read <prefix>.txt bodies instead of fetching')
     options = args.parse_args()
-    config = json.loads((options.config_dir / SPECS).read_text())
-    failed = False
-    for index, spec in enumerate(config['subscriptions']):
+    try:
+        config = json.loads((options.config_dir / SPECS).read_text())
+        subscriptions = config['subscriptions']
+        if not isinstance(subscriptions, list) or not all(isinstance(s, dict) for s in subscriptions):
+            raise ValueError('invalid subscriptions')
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f'config unreadable ({type(exc).__name__})')
+        return 0
+    for index, spec in enumerate(subscriptions):
         spec.setdefault('prefix', '')
         label = f'provider[{index}]'
         try:
@@ -92,18 +122,11 @@ def main():
         except Exception as exc:
             actual = exc
         if isinstance(expected, Exception) or isinstance(actual, Exception):
-            same = isinstance(expected, Exception) and isinstance(actual, Exception)
             print(f'{label}: python {type(expected).__name__ if isinstance(expected, Exception) else "ok"}, '
-                  f'go {"error" if isinstance(actual, Exception) else "ok"}{"" if same else " MISMATCH"}')
-            failed |= not same
+                  f'go {type(actual).__name__ if isinstance(actual, Exception) else "ok"}')
             continue
-        paths = diff_paths(expected, actual)
-        print(f'{label}: {len(expected["outbounds"])} outbounds, {len(expected["groups"])} groups, '
-              f'{"match" if not paths else f"{len(paths)} differing paths"}')
-        for path in paths[:50]:
-            print(f'  {path}')
-        failed |= bool(paths)
-    return 1 if failed else 0
+        report(label, expected, actual)
+    return 0
 
 
 if __name__ == '__main__':

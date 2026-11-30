@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -195,11 +196,23 @@ func ParseBody(body string, options transform.Options, log Logger) (Output, erro
 		return Output{}, ErrNoLinks
 	}
 	outbounds := make([]map[string]any, 0, len(found))
+	warnings := 0
+	if log != nil {
+		defer func() {
+			if warnings > 0 {
+				log("subscription_link_warnings", map[string]any{"count": warnings})
+			}
+		}()
+	}
 	for _, link := range found {
-		outbound, err := links.ParseLink(link)
+		outbound, count, err := links.ParseLinkWithWarnings(link)
+		if errors.Is(err, links.ErrXHTTP) && slices.Contains(options.ExcludeTransportTypes, "xhttp") {
+			continue
+		}
 		if err != nil {
 			return Output{}, err
 		}
+		warnings += count
 		outbounds = append(outbounds, outbound)
 	}
 	return transform.Transform(outbounds, options)

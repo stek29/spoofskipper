@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package links decodes subscription bodies and parses proxy share links into
-// sing-box outbounds, with the same results as the Python manager's parser for
-// well-formed links. Malformed input is an error, not a best-effort guess.
+// sing-box outbounds.
 // Links and bodies carry credentials: no error here may contain any input.
 package links
 
 import (
 	"encoding/base64"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/stek29/spoofskipper/engine/internal/subs/sharelink"
 )
 
 // SupportedSchemes are the link prefixes ParseLink understands.
-var SupportedSchemes = []string{"vless://", "trojan://", "ss://", "vmess://", "hy2://", "hysteria2://"}
+var SupportedSchemes = supportedSchemes()
+
+func supportedSchemes() []string {
+	prefixes := slices.Sorted(maps.Keys(sharelink.Schemes()))
+	for i := range prefixes {
+		prefixes[i] += "://"
+	}
+	return prefixes
+}
 
 // DecodeBody returns the base64-decoded body if it decodes to something
 // containing a supported scheme, and the body itself otherwise, trimmed.

@@ -3,222 +3,52 @@
 package links
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
+
+	singjson "github.com/sagernet/sing/common/json"
+	"github.com/stek29/spoofskipper/engine/internal/subs/sharelink"
 )
 
-// queryLookup is clean_query_value bound to one link's parameters.
-type queryLookup func(key string) (string, bool)
+var (
+	ErrXHTTP       = errors.New("the xhttp transport is not supported by this sing-box")
+	errInvalidLink = errors.New("invalid or unsupported proxy link")
+)
 
-// ParseLink parses one share link into a sing-box outbound. Values are string,
-// bool, int, []any and map[string]any. Errors never contain any part of the
-// link.
+// ParseLink parses one share link into a sing-box outbound.
 func ParseLink(link string) (map[string]any, error) {
-	var kind string
-	var parse func(string) (map[string]any, error)
-	switch {
-	case strings.HasPrefix(link, "vless://"):
-		kind, parse = "vless", parseVless
-	case strings.HasPrefix(link, "trojan://"):
-		kind, parse = "trojan", parseTrojan
-	case strings.HasPrefix(link, "ss://"):
-		kind, parse = "ss", parseShadowsocks
-	case strings.HasPrefix(link, "vmess://"):
-		kind, parse = "vmess", parseVmess
-	case strings.HasPrefix(link, "hy2://"), strings.HasPrefix(link, "hysteria2://"):
-		kind, parse = "hysteria2", parseHysteria2
-	default:
-		// Python's message includes the link; this one must not.
-		return nil, errors.New("unsupported link")
-	}
-	outbound, err := parse(link)
+	outbound, _, err := ParseLinkWithWarnings(link)
+	return outbound, err
+}
+
+// ParseLinkWithWarnings also returns the number of ignored settings. Warning
+// text can contain secrets.
+func ParseLinkWithWarnings(link string) (map[string]any, int, error) {
+	outbound, warnings, err := sharelink.Decode(link)
 	if err != nil {
-		// The reasons are all constant strings, safe to include.
-		return nil, fmt.Errorf("invalid %s link: %w", kind, err)
-	}
-	return outbound, nil
-}
-
-// parseAuthority fills the fields vless, trojan and hysteria2 share.
-func parseAuthority(link, kind, secretKey string) (shareURL, map[string]any, error) {
-	u, err := parseShareURL(link)
-	if err != nil {
-		return u, nil, err
-	}
-	return u, map[string]any{
-		"type":        kind,
-		"tag":         unescape(u.fragment),
-		"server":      u.host,
-		"server_port": u.port,
-		secretKey:     u.user,
-	}, nil
-}
-
-func applyTLS(outbound map[string]any, query queryLookup, security string) {
-	if security != "tls" && security != "reality" {
-		return
-	}
-	tls := map[string]any{"enabled": true}
-	if v, ok := query("sni"); ok {
-		tls["server_name"] = v
-	}
-	if v, ok := query("fp"); ok {
-		tls["utls"] = map[string]any{"enabled": true, "fingerprint": v}
-	}
-	if security == "reality" {
-		reality := map[string]any{"enabled": true}
-		if v, ok := query("pbk"); ok {
-			reality["public_key"] = v
-		}
-		if v, ok := query("sid"); ok {
-			reality["short_id"] = v
-		}
-		tls["reality"] = reality
-	}
-	outbound["tls"] = tls
-}
-
-// applyTransport adds the transport; unknown types, xhttp among them, are kept.
-func applyTransport(outbound map[string]any, query queryLookup) {
-	network, ok := query("type")
-	if !ok || network == "tcp" {
-		return
-	}
-	transport := map[string]any{"type": network}
-	if v, ok := query("path"); ok {
-		transport["path"] = v
-	}
-	host, hasHost := query("host")
-	switch network {
-	case "ws":
-		// ws always has "headers", empty without a host.
-		headers := map[string]any{}
-		if hasHost {
-			headers["Host"] = host
-		}
-		transport["headers"] = headers
-	case "http":
-		if hasHost {
-			hosts := []any{} // may stay empty, and must encode as []
-			for item := range strings.SplitSeq(host, ",") {
-				if item = strings.TrimSpace(item); item != "" {
-					hosts = append(hosts, item)
-				}
+		var refusal *sharelink.Refusal
+		if errors.As(err, &refusal) {
+			switch refusal.ID {
+			case "xhttp":
+				return nil, 0, ErrXHTTP
+			case "vless-encryption":
+				return nil, 0, errors.New(sharelink.PlainMessage(err.Error(), nil))
 			}
-			transport["host"] = hosts
 		}
-	case "httpupgrade":
-		if hasHost {
-			transport["host"] = host
-		}
-	default:
-		if hasHost {
-			transport["headers"] = map[string]any{"Host": host}
-		}
+		// Decoder diagnostics can include untrusted parameter names and values.
+		return nil, 0, errInvalidLink
 	}
-	if v, ok := query("serviceName"); ok {
-		transport["service_name"] = v
-	}
-	outbound["transport"] = transport
-}
-
-func parseVless(link string) (map[string]any, error) {
-	u, outbound, err := parseAuthority(link, "vless", "uuid")
+	data, err := singjson.Marshal(outbound)
 	if err != nil {
-		return nil, err
+		return nil, 0, errInvalidLink
 	}
-	if v, ok := u.queryValue("flow"); ok {
-		outbound["flow"] = v
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var result map[string]any
+	if err := decoder.Decode(&result); err != nil {
+		return nil, 0, errInvalidLink
 	}
-	security, _ := u.queryValue("security")
-	applyTLS(outbound, u.queryValue, security)
-	applyTransport(outbound, u.queryValue)
-	return outbound, nil
-}
-
-func parseTrojan(link string) (map[string]any, error) {
-	u, outbound, err := parseAuthority(link, "trojan", "password")
-	if err != nil {
-		return nil, err
-	}
-	// As in Python, TLS is only enabled when the link says security=.
-	security, _ := u.queryValue("security")
-	applyTLS(outbound, u.queryValue, security)
-	applyTransport(outbound, u.queryValue)
-	return outbound, nil
-}
-
-// shadowsocksCredentials reads base64 or plain "method:password". The plain
-// form is not percent-decoded.
-func shadowsocksCredentials(value string) (method, password string, err error) {
-	if decoded, ok := decodeBase64(value); ok {
-		if method, password, ok = strings.Cut(decoded, ":"); ok {
-			return method, password, nil
-		}
-	}
-	if method, password, ok := strings.Cut(value, ":"); ok {
-		return method, password, nil
-	}
-	return "", "", errors.New("invalid shadowsocks credentials")
-}
-
-func parseShadowsocks(link string) (map[string]any, error) {
-	rest := strings.TrimPrefix(link, "ss://")
-	rest, rawTag, _ := strings.Cut(rest, "#")
-	rest, _, _ = strings.Cut(rest, "?") // plugin parameters are ignored
-
-	at := strings.LastIndexByte(rest, '@')
-	var userinfo, hostPort string
-	if at >= 0 {
-		userinfo, hostPort = rest[:at], rest[at+1:]
-	} else {
-		decoded, ok := decodeBase64(rest)
-		at = strings.LastIndexByte(decoded, '@')
-		if !ok || at < 0 {
-			return nil, errors.New("invalid shadowsocks URI")
-		}
-		userinfo, hostPort = decoded[:at], decoded[at+1:]
-	}
-	method, password, err := shadowsocksCredentials(userinfo)
-	if err != nil {
-		return nil, err
-	}
-	u, err := parseShareURL("//" + hostPort)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"type":        "shadowsocks",
-		"tag":         unescape(rawTag),
-		"server":      u.host,
-		"server_port": u.port,
-		"method":      method,
-		"password":    password,
-		"network":     "tcp",
-	}, nil
-}
-
-func parseHysteria2(link string) (map[string]any, error) {
-	_, rest, _ := strings.Cut(link, "://")
-	u, outbound, err := parseAuthority("hysteria2://"+rest, "hysteria2", "password")
-	if err != nil {
-		return nil, err
-	}
-	tls := map[string]any{"enabled": true}
-	outbound["tls"] = tls
-	// insecure=1 is only honoured without sni, as in Python.
-	if v, ok := u.queryValue("sni"); ok {
-		tls["server_name"] = v
-	} else if v, _ := u.queryValue("insecure"); v == "1" {
-		tls["insecure"] = true
-	}
-	if v, ok := u.queryValue("obfs"); ok {
-		obfs := map[string]any{"type": v}
-		if password, ok := u.queryValue("obfs-password"); ok {
-			obfs["password"] = password
-		}
-		outbound["obfs"] = obfs
-	}
-	return outbound, nil
+	result["tag"] = outbound.Tag
+	return result, len(warnings), nil
 }

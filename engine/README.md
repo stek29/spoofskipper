@@ -31,9 +31,14 @@ Errors from Jsonnet and sing-box, Jsonnet `std.trace` output and sing-box
 is given, because they can quote private values. Relative paths in the core
 configuration resolve against `-config-dir`, and a render is bounded at 60 s.
 
-The subscription parser (`internal/subs/links`, `internal/subs/transform`)
-gives the same outbounds as the Python one for well-formed links and configs;
-contrived input may differ, and malformed links are errors. Regexes use Go's
+The subscription parser uses podkop-engine's `sharelink` to decode VLESS,
+Trojan, Shadowsocks, VMess, SOCKS, HTTP(S), Hysteria 1 and 2, TUIC, AnyTLS
+and NaiveProxy links. The current engine build lacks NaiveProxy runtime
+support. Upstream sing-box lacks xHTTP and VLESS encryption, which the
+decoder refuses until the planned fork adds support. Providers exclude
+xHTTP by default. Well-formed link tags stay compatible with Python while
+outbound JSON can differ. The provider log records only warning counts.
+Regexes use Go's
 `regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
 lookarounds and backreferences are not supported. Templates support `{field}`
 only. The fetch does not honour proxy environment variables and is not yet
@@ -64,8 +69,10 @@ python3 scripts/render-parity.py --go-binary bin/spoofskipper \
 ```
 
 `scripts/subs-parity.py` fetches each configured provider once and compares
-the Python and Go parsers on the same body, printing only counts and JSON
-paths. It sends the real subscription URLs and headers:
+the Python and Go parsers on the same body. It reports per-provider counts
+of tags seen on each side and differing outbound JSON paths for shared
+tags. For an offline comparison, pass `--bodies DIR`. Without it, the
+script sends the configured subscription URLs and headers:
 
 ```sh
 python3 scripts/subs-parity.py --go-binary bin/spoofskipper --config-dir ../config/sing
