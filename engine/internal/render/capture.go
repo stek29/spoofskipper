@@ -3,10 +3,14 @@
 package render
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
+
+	"github.com/sagernet/sing-box/option"
+	singjson "github.com/sagernet/sing/common/json"
 )
 
 // ApplyCapture converts the engine-only capture list into sing-box route rules.
@@ -194,12 +198,12 @@ func captureStringList(raw any, allowEmpty bool) ([]string, bool) {
 	return values, true
 }
 
-func capturePorts(raw any) ([]uint16, bool) {
+func capturePorts(raw any) ([]any, bool) {
 	items, ok := raw.([]any)
 	if !ok || len(items) == 0 {
 		return nil, false
 	}
-	ports := make([]uint16, 0, len(items))
+	ports := make([]any, 0, len(items))
 	seen := make(map[uint16]bool, len(items))
 	for _, item := range items {
 		var port int64
@@ -224,7 +228,7 @@ func capturePorts(raw any) ([]uint16, bool) {
 			return nil, false
 		}
 		seen[uint16(port)] = true
-		ports = append(ports, uint16(port))
+		ports = append(ports, json.Number(strconv.FormatInt(port, 10)))
 	}
 	return ports, true
 }
@@ -298,16 +302,9 @@ func captureCatchall(raw any, captured map[string]bool) (bool, error) {
 	if !terminal || kind == "logical" {
 		return false, nil
 	}
-	for key, value := range rule {
-		// The core adds a network condition only for a nonempty list.
-		if key == "network" {
-			if networks, ok := value.([]any); ok && len(networks) == 0 {
-				continue
-			}
-		}
-		if !captureCatchallField(key, action) {
-			return false, nil
-		}
+	scoped, err := captureHasOtherMatches(rule, action)
+	if err != nil || scoped {
+		return false, err
 	}
 	if len(inbounds) == 0 {
 		// The core matches a rule without conditions before applying invert.
@@ -333,21 +330,54 @@ func captureRuleString(rule map[string]any, key string) (string, error) {
 	return value, nil
 }
 
-func captureCatchallField(key, action string) bool {
-	switch key {
-	case "type", "action", "inbound", "invert":
-		return true
+func captureHasOtherMatches(rule map[string]any, action string) (bool, error) {
+	raw, err := json.Marshal(rule)
+	if err != nil {
+		return false, errCaptureRouteRules
 	}
+	type defaultFields struct {
+		option.RawDefaultRule
+		Type   string `json:"type"`
+		Action string `json:"action"`
+	}
+	var fields defaultFields
+	var target any = &fields
 	switch action {
-	case "reject":
-		return key == "method" || key == "no_drop"
 	case "", "route", "bypass":
-		switch key {
-		case "outbound", "override_address", "override_port", "network_strategy", "fallback_delay",
-			"udp_disable_domain_unmapping", "udp_connect", "udp_timeout", "tls_fragment",
-			"tls_fragment_fallback_delay", "tls_record_fragment", "tls_spoof", "tls_spoof_method":
-			return true
-		}
+		target = &struct {
+			*defaultFields
+			option.RouteActionOptions
+		}{defaultFields: &fields}
+	case "reject":
+		// Decode the fields directly without promoting RejectActionOptions's
+		// UnmarshalJSON method to the whole rule.
+		type rejectFields option.RejectActionOptions
+		target = &struct {
+			*defaultFields
+			rejectFields
+		}{defaultFields: &fields}
 	}
-	return false
+	if err := singjson.UnmarshalContextDisallowUnknownFields(context.Background(), raw, target); err != nil {
+		return false, errCaptureRouteRules
+	}
+	matches := fields.RawDefaultRule
+	matches.Inbound = nil
+	matches.Invert = false
+	if matches.InterfaceAddress != nil && matches.InterfaceAddress.Size() == 0 {
+		matches.InterfaceAddress = nil
+	}
+	if matches.NetworkInterfaceAddress != nil && matches.NetworkInterfaceAddress.Size() == 0 {
+		matches.NetworkInterfaceAddress = nil
+	}
+	if len(matches.RuleSet) == 0 {
+		matches.RuleSetIPCIDRMatchSource = false
+		matches.Deprecated_RulesetIPCIDRMatchSource = false
+	}
+	// The core's match options omit empty lists and zero values when encoded.
+	// Route action options are separate and do not affect matching.
+	canonical, err := json.Marshal(matches)
+	if err != nil {
+		return false, errCaptureRouteRules
+	}
+	return string(canonical) != "{}", nil
 }

@@ -4,6 +4,7 @@ package render
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	stdstrings "strings"
 	"testing"
@@ -59,8 +60,8 @@ func TestRenderCapture(t *testing.T) {
 		t.Fatal("capture must preserve explicit rules before both inbound catchalls")
 	}
 	for i, scope := range []map[string]any{
-		{"inbound": "tun", "network": "tcp", "port": []uint16{80, 443}},
-		{"inbound": "tun", "network": []any{"udp"}, "port": []uint16{443}},
+		{"inbound": "tun", "network": "tcp", "port": []any{json.Number("80"), json.Number("443")}},
+		{"inbound": "tun", "network": []any{"udp"}, "port": []any{json.Number("443")}},
 	} {
 		set := before["capture"].([]any)[i].(map[string]any)["rule_set"]
 		want := map[string]any{
@@ -120,7 +121,7 @@ func TestCaptureFallbackAndEmpty(t *testing.T) {
 	}
 }
 
-func TestCaptureFallbackWithInvertedInboundOrEmptyNetwork(t *testing.T) {
+func TestCaptureFallbackWithInvertedInboundOrInactiveMatchers(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		rule     string
@@ -130,6 +131,11 @@ func TestCaptureFallbackWithInvertedInboundOrEmptyNetwork(t *testing.T) {
 		{"inverted captured inbound", `{"inbound":"tun","invert":true,"outbound":"direct"}`, 1},
 		{"empty network", `{"inbound":"tun","network":[],"outbound":"direct"}`, 0},
 		{"nonempty network", `{"inbound":"tun","network":["tcp"],"outbound":"direct"}`, 1},
+		{"empty port and domain lists", `{"inbound":"tun","port":[],"domain_suffix":[],"outbound":"direct"}`, 0},
+		{"nonempty port list", `{"inbound":"tun","port":[443],"outbound":"direct"}`, 1},
+		{"disabled private match", `{"inbound":"tun","ip_is_private":false,"outbound":"direct"}`, 0},
+		{"enabled private match", `{"inbound":"tun","ip_is_private":true,"outbound":"direct"}`, 1},
+		{"empty interface maps", `{"inbound":"tun","interface_address":{},"network_interface_address":{},"outbound":"direct"}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := decode(t, captureBase)
@@ -190,12 +196,13 @@ func TestCaptureRejectsMalformedRouteRules(t *testing.T) {
 		`[{"outbound":"direct"},"private-value"]`,
 		`[{"type":"logical","mode":"and","rules":[null],"outbound":"direct"}]`,
 		`[{"inbound":[1],"outbound":"direct"}]`,
+		`[{"inbound":"tun","outbound":"direct","private-value":[]}]`,
 	} {
 		config := decode(t, captureBase)
 		config["capture"] = decode(t, `{"capture":[{"rule_set":"known","outbound":"direct"}]}`)["capture"]
 		config["route"].(map[string]any)["rules"] = decode(t, `{"rules":`+value+`}`)["rules"]
 		if err := ApplyCapture(config); err != errCaptureRouteRules {
-			t.Fatal("malformed route rule must return a generic error")
+			t.Fatalf("malformed test rule %s returned %v", value, err)
 		}
 	}
 }
