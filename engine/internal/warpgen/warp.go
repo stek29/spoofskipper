@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Package warpgen creates sing-box WireGuard endpoints from Cloudflare WARP
 // registrations. It deliberately keeps Cloudflare registration separate from
 // endpoint construction so that no network access is needed to test it.

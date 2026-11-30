@@ -145,16 +145,20 @@ existing sing-box outbound; omit it to dial the peer directly.
 
 ```sh
 # docker run --rm -it -v "$PWD:/src" -w /src golang:latest \
-go run ./cmd/warpgen \
+go -C engine run ./cmd/warpgen \
   --accept-tos \
   --detour proxy \
-  --output config/sing/local-warp.json \
-  --state config/sing/local-warp-state.json
+  --output ../config/sing/local-warp.json \
+  --state ../config/sing/local-warp-state.json
 ```
 
 Run the command locally with Go, or remove `# ` from the first line to run it
 in Docker instead. The bind mount keeps the generated credential files on the
 host. The pinned `wgcf` v2.3.0 module requires Go 1.26 or newer.
+
+`warpgen` lives in the `engine/` Go module, which is licensed GPL-3.0-or-later
+(see `engine/LICENSE`); the rest of the repository stays MIT. Because the
+command runs with `-C engine`, output paths are relative to `engine/`.
 
 To refresh an endpoint for the same WARP device without registering another
 device, use the saved state file. This fetches the device's current connection
@@ -162,10 +166,10 @@ parameters and rewrites only the endpoint; it leaves the recovery state intact.
 Use `--force` only if the endpoint file already exists.
 
 ```sh
-go run ./cmd/warpgen \
+go -C engine run ./cmd/warpgen \
   --regenerate \
-  --state config/sing/local-warp-state.json \
-  --output config/sing/local-warp.json \
+  --state ../config/sing/local-warp-state.json \
+  --output ../config/sing/local-warp.json \
   --detour proxy \
   --force
 ```
@@ -313,7 +317,7 @@ docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
 
 ## disclaimer
 This project is provided “as is”, without any warranties or liabilities. Use at your own risk.
-See LICENSE.
+See LICENSE (MIT). The `engine/` directory is GPL-3.0-or-later; see `engine/LICENSE`.
 
 ## acknowledgements
 
