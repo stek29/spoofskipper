@@ -37,14 +37,8 @@ type Providers struct {
 	now func() time.Time
 }
 
-// NewProviders reads the specs and the snapshots already on disk. A snapshot
-// that does not belong to its provider or has no outbounds is an error, as in
-// Python.
-func NewProviders(configDir, stateDir string, refreshSeconds float64, fetcher Fetcher, log Logger) (*Providers, error) {
-	config, err := ReadConfig(configDir)
-	if err != nil {
-		return nil, err
-	}
+// NewProvidersFromConfig reads snapshots for an already validated provider list.
+func NewProvidersFromConfig(config Config, stateDir string, refreshSeconds float64, fetcher Fetcher, log Logger) (*Providers, error) {
 	if refreshSeconds <= 0 {
 		refreshSeconds = DefaultRefreshSeconds
 	}
@@ -264,6 +258,12 @@ func (p *Providers) commit(ctx context.Context, pending map[string]*Snapshot) er
 // Bootstrap seeds a snapshot for every provider, or writes nothing: a partial
 // seed would start the core without a provider's outbounds.
 func Bootstrap(ctx context.Context, p *Providers) error {
+	return BootstrapWithVerification(ctx, p, nil)
+}
+
+// BootstrapWithVerification checks the captured configuration after the
+// fresh provider fetches, before saving any snapshots.
+func BootstrapWithVerification(ctx context.Context, p *Providers, verify func() error) error {
 	pending, err := p.refresh(ctx, nil, false, nil, false)
 	if err != nil {
 		return err
@@ -280,6 +280,11 @@ func Bootstrap(ctx context.Context, p *Providers) error {
 	if len(missing) > 0 {
 		p.Log("bootstrap_failed", map[string]any{"missing": missing})
 		return fmt.Errorf("bootstrap: %d of %d providers failed", len(missing), len(p.Config.Subscriptions))
+	}
+	if verify != nil {
+		if err := verify(); err != nil {
+			return err
+		}
 	}
 	if err := p.commit(ctx, pending); err != nil {
 		return err

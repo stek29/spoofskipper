@@ -5,14 +5,12 @@ package render
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
-	"syscall"
 	"testing"
-	"time"
+
+	"github.com/google/go-jsonnet"
 )
 
 func decode(t *testing.T, text string) Config {
@@ -152,111 +150,28 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-const template = `local subs = std.parseJson(importstr 'local-subs.json');
-local ext = std.extVar('subscription_outbounds');
-{
-  outbounds: [{type: 'selector', tag: 'all', outbounds: [o.tag for o in subs.outbounds]}] + subs.outbounds,
-  ext_count: std.length(ext.outbounds),
-  big: 12345678901234567890,
-}`
+// These file-based fixtures exercise capture rewrites independently of the
+// engine entrypoint. Production configuration is evaluated by package config.
+type Input struct {
+	Template string
+}
 
-func TestEvaluateServesSubscriptionsFromMemory(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{
-		"sing.jsonnet":    template,
-		"local-subs.json": `{"outbounds": [{"type": "direct", "tag": "on-disk"}], "groups": {}}`,
-	})
-	subs := map[string]any{"outbounds": []any{map[string]any{"type": "vless", "tag": "p_🇩🇪 x"}}, "groups": map[string]any{}}
-	config, err := Render(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Subscriptions: subs, ManagedSelectors: []string{"all"}})
+func Evaluate(_ context.Context, in Input) (Config, error) {
+	vm := jsonnet.MakeVM()
+	output, err := vm.EvaluateFile(in.Template)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	if got := tags(outbound(config, "all")["outbounds"]); !reflect.DeepEqual(got, []string{"p_🇩🇪 x"}) {
-		t.Fatalf("overlay not used: %v", got)
-	}
-	if config["ext_count"] != json.Number("1") {
-		t.Fatalf("ext var: %v", config["ext_count"])
-	}
-	// Without providers the directory renders as is and the ext var is empty.
-	config, err = Render(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")})
+	return Decode([]byte(output))
+}
+
+func Render(ctx context.Context, in Input) (Config, error) {
+	cfg, err := Evaluate(ctx, in)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	if got := tags(outbound(config, "all")["outbounds"]); !reflect.DeepEqual(got, []string{"on-disk"}) || config["ext_count"] != json.Number("0") {
-		t.Fatalf("on-disk file not used: %v %v", got, config["ext_count"])
+	if err := ApplyCapture(cfg); err != nil {
+		return nil, err
 	}
-}
-
-func TestEvaluateHidesDiagnostics(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"sing.jsonnet": `{secret: 'hunter2'} + error 'hunter2'`})
-	_, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")})
-	if err != ErrRenderFailed {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err == nil || err == ErrRenderFailed {
-		t.Fatalf("diagnostics: got %v", err)
-	}
-}
-
-// std.trace writes to stderr from inside the VM; without diagnostics it must
-// not reach the process's stderr even when evaluation succeeds.
-func TestEvaluateHidesTraces(t *testing.T) {
-	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"sing.jsonnet": `std.trace('hunter2', {outbounds: []})`})
-	stderr := captureStderr(t, func() {
-		if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet")}); err != nil {
-			t.Error(err)
-		}
-	})
-	if stderr != "" {
-		t.Fatalf("trace leaked: %q", stderr)
-	}
-	stderr = captureStderr(t, func() {
-		if _, err := Evaluate(context.Background(), Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err != nil {
-			t.Error(err)
-		}
-	})
-	if stderr == "" {
-		t.Fatal("diagnostics: trace not shown")
-	}
-}
-
-func captureStderr(t *testing.T, run func()) string {
-	t.Helper()
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := os.Stderr
-	os.Stderr = writer
-	defer func() { os.Stderr = saved }()
-	run()
-	writer.Close()
-	data, _ := io.ReadAll(reader)
-	return string(data)
-}
-
-func TestEvaluateHonoursCancellation(t *testing.T) {
-	dir := t.TempDir()
-	// Importing from a FIFO with no writer blocks the evaluation without
-	// using CPU or memory, standing in for an expensive template.
-	if err := syscall.Mkfifo(filepath.Join(dir, "blocked.json"), 0o600); err != nil {
-		t.Skip("mkfifo:", err)
-	}
-	writeFiles(t, dir, map[string]string{"sing.jsonnet": `import 'blocked.json'`})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := Evaluate(ctx, Input{Template: filepath.Join(dir, "sing.jsonnet")}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("got %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("returned after %v", elapsed)
-	}
-	// Unblock the abandoned evaluation so it does not outlive the test.
-	if writer, err := os.OpenFile(filepath.Join(dir, "blocked.json"), os.O_WRONLY, 0); err == nil {
-		writer.WriteString("{}")
-		writer.Close()
-	}
+	return cfg, Validate(cfg)
 }

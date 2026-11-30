@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +27,7 @@ var errBodyDeadline = errors.New("throughput body deadline")
 
 type Config struct {
 	URLs              []string
-	CABundle          string
+	CABundlePEM       []byte
 	ProbeTimeout      time.Duration
 	ProbeStallTimeout time.Duration
 	ThroughputSeconds time.Duration
@@ -69,15 +68,12 @@ func New(config Config, dial DialFunc) (*Client, error) {
 		}
 	}
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if config.CABundle != "" {
-		pem, err := os.ReadFile(config.CABundle)
-		if err != nil {
-			return nil, errors.New("cannot read probe CA bundle")
-		}
+	if config.CABundlePEM != nil {
 		tlsConfig.RootCAs = x509.NewCertPool()
-		if !tlsConfig.RootCAs.AppendCertsFromPEM(pem) {
+		if !tlsConfig.RootCAs.AppendCertsFromPEM(config.CABundlePEM) {
 			return nil, errors.New("invalid probe CA bundle")
 		}
+		config.CABundlePEM = nil
 	}
 	config.URLs = slices.Clone(config.URLs)
 	config.UplinkURLs = slices.Clone(config.UplinkURLs)

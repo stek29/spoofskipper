@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
 )
 
@@ -23,11 +24,13 @@ func writeTestProviders(t *testing.T, dir, base string, names ...string) {
 	for _, name := range names {
 		specs = append(specs, map[string]string{"prefix": name, "url": base + "/" + name})
 	}
-	raw, err := json.Marshal(map[string]any{"subscriptions": specs})
+	raw, err := json.Marshal(specs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, subs.SpecsFile), raw, 0600); err != nil {
+	data := `{schema_version:1, providers:{subscriptions:` + string(raw) + `},
+		sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}]}}`
+	if err := os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -51,7 +54,11 @@ func TestBootstrapRetriesMissingProviders(t *testing.T) {
 	defer server.Close()
 	configDir := t.TempDir()
 	writeTestProviders(t, configDir, server.URL, "a", "b")
-	p, err := subs.NewProviders(configDir, t.TempDir(), 7200, subs.Fetcher{Client: server.Client()}, nil)
+	generation, err := config.Load(t.Context(), configDir, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := subs.NewProvidersFromConfig(generation.Providers, t.TempDir(), generation.Settings.RefreshSeconds, subs.Fetcher{Client: server.Client()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +104,6 @@ func TestReloadDiscardsCanceledFetchAttempts(t *testing.T) {
 	defer server.Close()
 	configDir, stateDir := t.TempDir(), t.TempDir()
 	writeTestProviders(t, configDir, server.URL, "a")
-	if err := os.WriteFile(filepath.Join(configDir, "sing.jsonnet"), []byte("{outbounds: [{type: 'direct', tag: 'direct'}]}"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	snapshot := &subs.Snapshot{Provider: "a", Output: subs.Output{Outbounds: []map[string]any{{"tag": "cached", "type": "direct"}}}}
 	if err := subs.WriteSnapshot(stateDir, snapshot); err != nil {
 		t.Fatal(err)

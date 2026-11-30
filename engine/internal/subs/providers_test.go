@@ -69,7 +69,6 @@ const trojan = "trojan://secret@localhost:443#one"
 
 type fixture struct {
 	t      *testing.T
-	config string
 	state  string
 	server *httptest.Server
 	served *provider
@@ -82,7 +81,7 @@ func newFixture(t *testing.T, prefixes ...string) *fixture {
 	if len(prefixes) == 0 {
 		prefixes = []string{"a", "b"}
 	}
-	f := &fixture{t: t, config: t.TempDir(), state: filepath.Join(t.TempDir(), "state"),
+	f := &fixture{t: t, state: filepath.Join(t.TempDir(), "state"),
 		served: &provider{handlers: map[string]http.HandlerFunc{}}, clock: time.Unix(1_000_000, 0)}
 	f.server = httptest.NewServer(f.served)
 	t.Cleanup(f.server.Close)
@@ -92,19 +91,11 @@ func newFixture(t *testing.T, prefixes ...string) *fixture {
 			"tag_template": "{prefix}_{name}", "group_template": "{prefix}"})
 	}
 	f.specs = map[string]any{"subscriptions": list}
-	f.writeSpecs()
 	return f
 }
 
 func (f *fixture) spec(i int) map[string]any {
 	return f.specs["subscriptions"].([]any)[i].(map[string]any)
-}
-
-func (f *fixture) writeSpecs() {
-	data, _ := json.Marshal(f.specs)
-	if err := os.WriteFile(filepath.Join(f.config, SpecsFile), data, 0o600); err != nil {
-		f.t.Fatal(err)
-	}
 }
 
 func (f *fixture) providers() *Providers {
@@ -117,7 +108,19 @@ func (f *fixture) providers() *Providers {
 }
 
 func (f *fixture) tryProviders() (*Providers, error) {
-	p, err := NewProviders(f.config, f.state, 7200, Fetcher{Client: f.server.Client()}, func(event string, fields map[string]any) {
+	encoded, err := json.Marshal(f.specs)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]any
+	if err := decodeSingleJSON(encoded, &raw); err != nil {
+		return nil, err
+	}
+	config, err := ParseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	p, err := NewProvidersFromConfig(config, f.state, 7200, Fetcher{Client: f.server.Client()}, func(event string, fields map[string]any) {
 		data, _ := json.Marshal(map[string]any{"event": event, "fields": fields})
 		f.events = append(f.events, string(data))
 	})
@@ -176,7 +179,6 @@ func TestPartialRefreshCommitAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.specs["subscriptions"] = f.specs["subscriptions"].([]any)[:1]
-	f.writeSpecs()
 	if third := f.providers(); len(third.Snapshots) != 1 || third.Snapshots["a"] == nil {
 		t.Fatalf("snapshots after removal: %v", third.Snapshots)
 	}
@@ -204,7 +206,6 @@ func TestEmptyAndMalformedKeepLastGood(t *testing.T) {
 func TestRefreshDeadlines(t *testing.T) {
 	f := newFixture(t, "a", "b", "c", "d")
 	f.spec(2)["refresh_seconds"] = 20000
-	f.writeSpecs()
 	for name, hours := range map[string]string{"a": "1", "b": "12", "c": "1", "d": ""} {
 		if hours == "" {
 			f.served.set(name, body(trojan))
@@ -271,7 +272,6 @@ func TestInvalidRefreshSecondsRejected(t *testing.T) {
 			value = json.RawMessage("1e400") // overflows to inf in Python
 		}
 		f.spec(0)["refresh_seconds"] = value
-		f.writeSpecs()
 		if _, err := f.tryProviders(); err == nil || !strings.Contains(err.Error(), "refresh_seconds") {
 			t.Errorf("%v: got %v", value, err)
 		}
@@ -293,7 +293,6 @@ func TestParserProviderTags(t *testing.T) {
 		f := newFixture(t, "a")
 		f.served.set("a", body(encoded))
 		f.spec(0)["tag_template"] = "{prefix}_{name}"
-		f.writeSpecs()
 		pending := f.refresh(f.providers(), nil, false)
 		if pending["a"] == nil {
 			t.Fatalf("refresh failed: %v", f.events)
@@ -379,7 +378,6 @@ func TestFetchBounds(t *testing.T) {
 func TestProviderHeaders(t *testing.T) {
 	f := newFixture(t)
 	f.spec(0)["headers"] = map[string]any{"user-agent": "ExampleClient/1.0", "X-Hwid": "fixture-device-123", "Host": "virtual.example.test"}
-	f.writeSpecs()
 	f.served.set("a", body(trojan, "Profile-Update-Interval", "6"))
 	f.served.set("b", body(trojan))
 	providers := f.providers()
@@ -407,7 +405,6 @@ func TestInvalidHeadersRejectedWithoutValues(t *testing.T) {
 		map[string]any{"User-Agent": "a", "user-agent": "b"}} {
 		f := newFixture(t)
 		f.spec(0)["headers"] = headers
-		f.writeSpecs()
 		if _, err := f.tryProviders(); err == nil || strings.Contains(err.Error(), "private") {
 			t.Errorf("%v: got %v", headers, err)
 		}
@@ -439,7 +436,6 @@ func TestHWIDRejectionKeepsSnapshot(t *testing.T) {
 func TestDuplicatePrefixRejected(t *testing.T) {
 	f := newFixture(t)
 	f.spec(1)["prefix"] = "a"
-	f.writeSpecs()
 	if _, err := f.tryProviders(); err == nil {
 		t.Fatal("expected an error")
 	}

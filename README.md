@@ -33,76 +33,74 @@ so it can provide automatic tunneling of that address range
 ## how to run
 
 ### configure
-example config
+
+The engine loads `config/sing/spoofskipper.jsonnet` from the configuration
+mount. That tracked entrypoint defines the site's versionable sing-box policy
+and explicitly imports `local-spoofskipper.jsonnet`. Create that ignored file
+with `{}` to use the shipped defaults. Add subscriptions, credentials and any
+private site overrides there. Existing installations should
+[stage and validate a migration](engine/README.md#migrate-a-legacy-go-configuration)
+before pairing the v1 config with the new image.
+
 ```jsonnet
-// config/sing/config.jsonnet
+// config/sing/local-spoofskipper.jsonnet
 {
-  default_dns: {
-    type: 'https',
-    server: '77.88.8.8',
+  // Optional. Use the prefix to identify the provider's saved snapshot.
+  // providers: { subscriptions: [{ prefix: 'primary', url: '<private URL>' }] },
+
+  overrides(subscriptions):: {
+    default_dns: {
+      type: 'https',
+      server: '77.88.8.8',
+    },
+    zapret_dns: {
+      type: 'udp',
+      server: '192.168.1.2',
+    },
+
+    tun_outbound: 'proxy',
+
+    endpoints: [
+      // std.parseJson(importstr 'local-warp.json'),
+    ],
+
+    outbounds: [
+      {
+        tag: 'proxy',
+        // your proxy server config
+      },
+    ],
+
+    zapret_geosites: ['youtube'],
+    proxy_geosites: ['openai', 'notion'],
+    proxy_rule_sets+: ['local-proxy'],
+    extra_rule_sets+: [
+      {
+        tag: 'local-proxy',
+        type: 'local',
+        format: 'source',
+        path: '/config/local-proxy.json',
+      },
+    ],
   },
-  zapret_dns: {
-    type: 'udp',
-    server: '192.168.1.2',
-  },
-
-  tun_outbound: 'proxy',
-
-  // optional top-level sing-box endpoints
-  endpoints: [
-    // Uncomment after generating config/sing/local-warp.json below:
-    // std.parseJson(importstr 'local-warp.json'),
-  ],
-
-  outbounds: [
-    {
-      tag: 'proxy',
-      // your proxy server config
-    },
-  ],
-
-  zapret_geosites: [
-    'youtube',
-  ],
-
-  proxy_geosites: [
-    'openai',
-    'notion',
-  ],
-  proxy_rule_sets: [
-    'antizapret',
-    'local-proxy',
-  ],
-
-  extra_rule_sets: [
-    {
-      tag: 'local-proxy',
-      type: 'local',
-      format: 'source',
-      path: '/config/local-proxy.json',
-    },
-    {
-      tag: 'antizapret',
-      type: 'remote',
-      format: 'binary',
-      url: 'https://github.com/savely-krasovsky/antizapret-sing-box/releases/latest/download/antizapret.srs',
-      http_client: 'direct',
-    },
-  ],
 }
 ```
+
+The optional `overrides(subscriptions)` method can compose static outbounds
+with `subscriptions.outbounds` and named `subscriptions.groups`.
+Each group is an ordered list of outbound tags.
 
 Requires sing-box 1.14 or newer. Remote rule-sets use `http_client` instead of
 `download_detour`, as described in the [sing-box rule-set reference](https://sing-box.sagernet.org/configuration/rule-set/).
 The template defines a shared `direct` HTTP client and selects it with
 `route.default_http_client`. To download geosites through a proxy, set
-`gs_http_client: { detour: 'proxy' }` in `config/sing/config.jsonnet`; use the same
+`gs_http_client: { detour: 'proxy' }` inside `overrides`. Use the same
 `http_client: { detour: 'proxy' }` on additional remote rule-sets.
 Shared clients can be customized with `http_clients` and `default_http_client`.
 
 #### IPv4-only DNS answers for selected domains
 
-Set `ipv4_only_geosites: ['yandex']` in `config/sing/config.jsonnet` to return
+Set `ipv4_only_geosites: ['yandex']` inside `overrides` to return
 empty `NOERROR` answers for `AAAA`, `HTTPS`, and `SVCB` queries that match the
 Yandex geosite. `A` queries follow the existing DNS rules.
 
@@ -131,7 +129,7 @@ Create `config/sing/local-ipv4-only.json` with your domain rules:
 ```
 
 A match from either list applies the same DNS policy. The local JSON file and
-`config.jsonnet` are ignored by Git.
+`local-spoofskipper.jsonnet` are ignored by Git.
 
 ### WARP WireGuard endpoint
 
@@ -174,8 +172,8 @@ go -C engine run ./cmd/warpgen \
   --force
 ```
 
-`local-*.json` is ignored by Git. In `config/sing/config.jsonnet`, add the
-generated endpoint to `endpoints` with:
+`local-*.json` is ignored by Git. Inside `overrides` in
+`config/sing/local-spoofskipper.jsonnet`, add the generated endpoint to `endpoints`.
 
 ```jsonnet
 endpoints: [
@@ -185,7 +183,7 @@ endpoints: [
 
 The generated entry is an ordinary sing-box endpoint; it can also be supplied
 manually when credentials already exist. Its peer dial path may use an existing
-outbound through `detour`:
+outbound through `detour`. The following object is the return value of `overrides`.
 
 ```jsonnet
 {

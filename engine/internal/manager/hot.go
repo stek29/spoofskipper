@@ -18,34 +18,33 @@ type hotCore interface {
 	PrepareHotUpdate(context.Context, []byte, engine.HotDelta) (engine.PreparedHotUpdate, error)
 }
 
-func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared) error {
-	if l.hot != nil && l.retired == nil {
-		if core, ok := l.Core.(hotCore); ok {
-			if delta, ok := engine.ClassifyHotUpdate(*l.hot, next.hot); ok {
-				return l.applyHot(ctx, core, next, delta)
-			}
-		}
-	}
-	if l.hot == nil && l.Core != nil && bytes.Equal(next.raw, l.Current) {
-		// A recovered instance has no verified provenance until this render.
-		if err := l.Factory.Check(ctx, next.raw); err != nil {
-			return err
-		}
-	}
-	if err := l.Apply(ctx, next.raw, next.hot.ManagedSelectors, next.members); err != nil {
-		return err
-	}
-	l.hot = &next.hot
-	return nil
-}
-
-func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, delta engine.HotDelta) error {
+func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept func() error) error {
 	if err := l.Factory.Check(ctx, next.raw); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if l.hot != nil && l.retired == nil {
+		if core, ok := l.Core.(hotCore); ok {
+			if delta, ok := engine.ClassifyHotUpdate(*l.hot, next.hot); ok {
+				return l.applyHot(ctx, core, next, delta, accept)
+			}
+		}
+	}
+	if accept != nil {
+		if err := accept(); err != nil {
+			return err
+		}
+	}
+	if err := l.applyChecked(ctx, next.raw, next.hot.ManagedSelectors, next.members); err != nil {
+		return err
+	}
+	l.hot = &next.hot
+	return nil
+}
+
+func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, delta engine.HotDelta, accept func() error) error {
 	update, err := core.PrepareHotUpdate(ctx, next.raw, delta)
 	if err != nil {
 		return err
@@ -65,6 +64,11 @@ func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, 
 			return ErrRecovery
 		}
 		return cause
+	}
+	if accept != nil {
+		if err := accept(); err != nil {
+			return abort(err, false)
+		}
 	}
 	if err := state.Write(l.path("sing.prev.json"), l.Current); err != nil {
 		return abort(err, false)

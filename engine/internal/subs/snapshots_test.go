@@ -9,62 +9,28 @@ import (
 	"testing"
 )
 
-func TestReadSpecs(t *testing.T) {
+func TestSnapshotsRejectTrailingJSON(t *testing.T) {
 	dir := t.TempDir()
-	if specs, err := ReadSpecs(dir); err != nil || specs != nil {
-		t.Fatalf("missing file: %v %v", specs, err)
-	}
-	write := func(text string) {
-		if err := os.WriteFile(filepath.Join(dir, SpecsFile), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(`{"subscriptions": [{"url": "x"}, {"prefix": "b"}]}`)
-	specs, err := ReadSpecs(dir)
-	if err != nil || len(specs) != 2 || specs[0].Prefix != "" || specs[1].Prefix != "b" || specs[0].Raw["prefix"] != "" {
-		t.Fatalf("got %v %v", specs, err)
-	}
-	// Python: Providers.configured = bool(subscriptions).
-	write(`{"subscriptions": []}`)
-	if specs, err := ReadSpecs(dir); err != nil || specs != nil {
-		t.Fatalf("empty list means no providers: %v %v", specs, err)
-	}
-	for _, bad := range []string{`{"subscriptions": [{"prefix": "a"}, {"prefix": "a"}]}`, `{"subscriptions": [{"prefix": 1}]}`, `{"subscriptions": [null]}`, `{"subscriptions": [{}, 1]}`, `{}`, `nope`} {
-		write(bad)
-		if _, err := ReadSpecs(dir); err == nil {
-			t.Errorf("%s: expected an error", bad)
-		}
-	}
-}
-
-func TestSpecsAndSnapshotsRejectTrailingJSON(t *testing.T) {
-	dir := t.TempDir()
-	const specs = `{"subscriptions":[{"prefix":"fixture","refresh_seconds":9007199254740993}]}`
 	const snapshot = `{"provider":"fixture","output":{"outbounds":[{"tag":"fixture","port":9007199254740993}]}}`
 	statePath := SnapshotPath(dir, "fixture")
 	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, suffix := range []string{"\n\t ", ` {"secret":"fixture"}`, " not-json", " null"} {
-		if err := os.WriteFile(filepath.Join(dir, SpecsFile), []byte(specs+suffix), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(statePath, []byte(snapshot+suffix), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		config, configErr := ReadConfig(dir)
-		state, stateErr := ReadSnapshot(dir, "fixture")
+		state, err := ReadSnapshot(dir, "fixture")
 		if suffix != "\n\t " {
-			if configErr != errSpecs || stateErr == nil || stateErr.Error() != `invalid provider snapshot for "fixture"` {
+			if err == nil || err.Error() != `invalid provider snapshot for "fixture"` {
 				t.Fatal("trailing data was accepted or error was not sanitized")
 			}
 			continue
 		}
-		if configErr != nil || stateErr != nil {
-			t.Fatalf("trailing whitespace rejected: %v, %v", configErr, stateErr)
+		if err != nil {
+			t.Fatalf("trailing whitespace rejected: %v", err)
 		}
-		const exact = json.Number("9007199254740993")
-		if config.Subscriptions[0].Raw["refresh_seconds"] != exact || state.Output.Outbounds[0]["port"] != exact {
+		if state.Output.Outbounds[0]["port"] != json.Number("9007199254740993") {
 			t.Fatal("JSON number was rounded or converted")
 		}
 	}

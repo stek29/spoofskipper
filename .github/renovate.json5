@@ -82,7 +82,9 @@
     },
     {
       "matchManagers": ["gomod"],
-      "matchPackageNames": ["github.com/stek29/sing-box"],
+      "matchPackageNames": ["github.com/stek29/spoofskipper-sing-box"],
+      "overrideDatasource": "github-tags",
+      "overridePackageName": "stek29/spoofskipper-sing-box",
       "enabled": true,
       "ignoreUnstable": false,
       "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+-ss\\.\\d+$/",

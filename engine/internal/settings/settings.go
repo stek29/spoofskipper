@@ -4,15 +4,12 @@ package settings
 
 import (
 	"bytes"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"math"
 	"net"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -56,8 +53,6 @@ type Settings struct {
 	ProviderShortlistSizes     map[string]int                `json:"provider_shortlist_sizes"`
 	ProviderRotationSeconds    map[string]float64            `json:"provider_rotation_seconds"`
 	ProbeWorkers               int                           `json:"probe_workers"`
-	ProbePort                  int                           `json:"probe_port"`
-	ClashAPIPort               int                           `json:"clash_api_port"`
 	ProbesEnabled              bool                          `json:"probes_enabled"`
 	ManagedSelectors           []string                      `json:"managed_selectors"`
 	ProviderWeights            map[string]float64            `json:"provider_weights"`
@@ -94,8 +89,6 @@ func Defaults() Settings {
 		ProviderShortlistSizes:     map[string]int{},
 		ProviderRotationSeconds:    map[string]float64{},
 		ProbeWorkers:               4,
-		ProbePort:                  19090,
-		ClashAPIPort:               19089,
 		ManagedSelectors:           []string{},
 		ProviderWeights:            map[string]float64{},
 		OutboundProviders:          map[string]string{},
@@ -135,24 +128,23 @@ func (s Settings) ThroughputBytes() (skip, evidence, max int64) {
 	return int64(s.ThroughputSkipMiB * mib), int64(s.ThroughputEvidenceMiB * mib), int64(s.ThroughputMaxMiB * mib)
 }
 
-func Load(configDir string) (Settings, error) {
-	data, err := os.ReadFile(filepath.Join(configDir, "local-manager.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return Defaults(), nil
-	}
-	if err != nil {
-		return Settings{}, errors.New("cannot read manager settings")
-	}
-	return Parse(data)
-}
-
 var errInvalid = errors.New("invalid manager settings")
 
-func Parse(data []byte) (Settings, error) {
-	var values map[string]json.RawMessage
-	if err := json.Unmarshal(data, &values); err != nil || values == nil {
-		return Settings{}, errInvalid
+// ParseConfig validates the flattened settings from the v1 envelope. The
+// loader validates the CA separately using the captured bytes.
+func ParseConfig(values map[string]json.RawMessage) (Settings, error) {
+	s, err := parse(values)
+	if err != nil {
+		return Settings{}, err
 	}
+	_, hasDashboard := values["dashboard_listen"]
+	if err := s.validate(hasDashboard); err != nil {
+		return Settings{}, err
+	}
+	return s, nil
+}
+
+func parse(values map[string]json.RawMessage) (Settings, error) {
 	s := Defaults()
 	fields := reflect.ValueOf(&s).Elem()
 	// Decode exact JSON names and reject null, which encoding/json can
@@ -166,11 +158,6 @@ func Parse(data []byte) (Settings, error) {
 		if containsNull(raw) || json.Unmarshal(raw, fields.Field(i).Addr().Interface()) != nil {
 			return Settings{}, errInvalid
 		}
-	}
-	_, hasCA := values["probe_ca_bundle"]
-	_, hasDashboard := values["dashboard_listen"]
-	if err := s.validate(hasCA, hasDashboard); err != nil {
-		return Settings{}, err
 	}
 	return s, nil
 }
@@ -189,7 +176,7 @@ func containsNull(raw json.RawMessage) bool {
 	}
 }
 
-func (s Settings) validate(hasCA, hasDashboard bool) error {
+func (s Settings) validate(hasDashboard bool) error {
 	if !distinct(s.ManagedSelectors) || len(s.ManagedSelectors) > 0 && !s.ProbesEnabled {
 		return errInvalid
 	}
@@ -239,7 +226,6 @@ func (s Settings) validate(hasCA, hasDashboard bool) error {
 		}
 	}
 	if s.ProbeWorkers < 1 || s.ProbeWorkers > 4 || s.ShortlistSize < 1 || s.ShortlistSize > 1000 ||
-		!validPort(s.ProbePort) || !validPort(s.ClashAPIPort) || s.ProbePort == s.ClashAPIPort ||
 		s.ProbeTimeout > 15 || s.ThroughputSeconds > 4 {
 		return errInvalid
 	}
@@ -251,23 +237,14 @@ func (s Settings) validate(hasCA, hasDashboard bool) error {
 		return errInvalid
 	}
 	if hasDashboard {
-		port, ok := dashboardPort(s.DashboardListen)
-		if !ok || port == s.ProbePort || port == s.ClashAPIPort {
+		if _, ok := dashboardPort(s.DashboardListen); !ok {
 			return errors.New("invalid dashboard address")
 		}
 	}
-	if s.ProbesEnabled {
-		for _, endpoints := range [][]string{s.ProbeURLs, s.UplinkURLs} {
-			for _, endpoint := range endpoints {
-				if !validHTTPS(endpoint) {
-					return errors.New("invalid HTTPS measurement endpoint")
-				}
-			}
-		}
-		if hasCA {
-			pem, err := os.ReadFile(s.ProbeCABundle)
-			if err != nil || !x509.NewCertPool().AppendCertsFromPEM(pem) {
-				return errors.New("invalid probe CA bundle")
+	for _, endpoints := range [][]string{s.ProbeURLs, s.UplinkURLs} {
+		for _, endpoint := range endpoints {
+			if !validHTTPS(endpoint) {
+				return errors.New("invalid HTTPS measurement endpoint")
 			}
 		}
 	}

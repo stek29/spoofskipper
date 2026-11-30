@@ -15,9 +15,10 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/engine"
+	"github.com/stek29/spoofskipper/engine/internal/manager"
 	"github.com/stek29/spoofskipper/engine/internal/render"
-	"github.com/stek29/spoofskipper/engine/internal/settings"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
 )
 
@@ -69,16 +70,22 @@ func main() {
 
 type renderFlags struct {
 	configDir   string
+	configFile  string
 	stateDir    string
 	diagnostics bool
+}
+
+func bindConfigFlags(flags *flag.FlagSet, dir, file *string, diagnostics *bool) {
+	flags.StringVar(dir, "config-dir", "/config", "base directory for configuration and native assets")
+	flags.StringVar(file, "config", "", "Jsonnet entrypoint (default spoofskipper.jsonnet in config-dir)")
+	flags.BoolVar(diagnostics, "diagnostics", false, "show private diagnostics (may print secrets)")
 }
 
 func parseRenderFlags(name string, args []string) (renderFlags, error) {
 	var f renderFlags
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
-	flags.StringVar(&f.configDir, "config-dir", "/config", "private configuration directory (sing.jsonnet, local-*.json)")
+	bindConfigFlags(flags, &f.configDir, &f.configFile, &f.diagnostics)
 	flags.StringVar(&f.stateDir, "state-dir", "/data", "state directory with providers/ snapshots")
-	flags.BoolVar(&f.diagnostics, "diagnostics", false, "show Jsonnet errors verbatim (may print secrets)")
 	if err := flags.Parse(args); err != nil {
 		return f, err
 	}
@@ -90,50 +97,31 @@ func parseRenderFlags(name string, args []string) (renderFlags, error) {
 	return f, nil
 }
 
-// renderConfig renders like the Python manager does from saved snapshots.
+func loadProviders(ctx context.Context, f renderFlags, logger subs.Logger) (*config.Generation, *subs.Providers, error) {
+	generation, err := config.Load(ctx, f.configDir, f.configFile, f.diagnostics)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := generation.Verify(); err != nil {
+		return nil, nil, err
+	}
+	providers, err := subs.NewProvidersFromConfig(generation.Providers, f.stateDir, generation.Settings.RefreshSeconds, subs.Fetcher{}, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return generation, providers, nil
+}
+
 func renderConfig(ctx context.Context, f renderFlags) (render.Config, error) {
-	specs, err := subs.ReadSpecs(f.configDir)
+	generation, providers, err := loadProviders(ctx, f, nil)
 	if err != nil {
 		return nil, err
 	}
-	var merged any
-	if specs != nil {
-		snapshots, err := subs.LoadSnapshots(f.stateDir, specs)
-		if err != nil {
-			return nil, err
-		}
-		if merged, err = subs.Merge(specs, snapshots); err != nil {
-			return nil, err
-		}
-	}
-	return render.Render(ctx, render.Input{
-		Template:         filepath.Join(f.configDir, "sing.jsonnet"),
-		Subscriptions:    merged,
-		ManagedSelectors: managedSelectors(f.configDir),
-		Diagnostics:      f.diagnostics,
-	})
-}
-
-// managedSelectors reads managed_selectors. Like the Python manager's
-// load_settings, invalid ownership settings mean no ownership rather than a
-// failed render: native selectors then keep their members and defaults.
-//
-// Every manager setting is validated before granting selector ownership.
-func managedSelectors(configDir string) []string {
-	cfg, err := settings.Load(configDir)
+	native, err := manager.Render(ctx, generation, providers, true, f.diagnostics)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, `{"event":"settings_invalid","managed_selectors":[]}`)
-		return nil
+		return nil, err
 	}
-	return cfg.ManagedSelectors
-}
-
-// ownership mirrors the managed_selectors checks of Python's load_settings:
-// an object; probes_enabled a bool; managed_selectors a list of distinct
-// non-empty strings, which requires probes_enabled.
-func ownership(data []byte) ([]string, bool) {
-	cfg, err := settings.Parse(data)
-	return cfg.ManagedSelectors, err == nil
+	return native, generation.Verify()
 }
 
 func cmdRender(args []string, out io.Writer) error {
@@ -149,19 +137,6 @@ func cmdRender(args []string, out io.Writer) error {
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(config)
-}
-
-func parsed(parent context.Context, f renderFlags) (context.Context, []byte, error) {
-	config, err := renderConfig(parent, f)
-	if err != nil {
-		return nil, nil, err
-	}
-	raw, err := json.Marshal(config)
-	if err != nil {
-		return nil, nil, err
-	}
-	ctx, err := coreContext(parent, f.configDir)
-	return ctx, raw, err
 }
 
 // coreContext resolves the core's relative paths (local rule-sets, cache
@@ -180,25 +155,23 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, raw, err := parsed(context.Background(), f)
+	ctx := context.Background()
+	generation, providers, err := loadProviders(ctx, f, nil)
 	if err != nil {
 		return err
 	}
-	options, err := engine.Parse(ctx, raw)
-	if err != nil {
-		return checkError("parse", err, f.diagnostics)
-	}
-	if !f.diagnostics && engine.LimitLogLevel(&options) {
-		logLimited()
-	}
-	if err := engine.Check(ctx, options); err != nil {
-		return checkError("check", err, f.diagnostics)
+	if err := manager.CheckConfig(ctx, generation, providers, f.configDir, f.diagnostics); err != nil {
+		return err
 	}
 	fmt.Println("ok")
 	return nil
 }
 
 func cmdRun(args []string) error {
+	return runCore(args, nil)
+}
+
+func runCore(args []string, started func()) error {
 	f, err := parseRenderFlags("run", args)
 	if err != nil {
 		return err
@@ -207,11 +180,26 @@ func cmdRun(args []string) error {
 	// it and unwinds what already started instead of killing the process.
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	ctx, raw, err := parsed(stop, f)
+	generation, providers, err := loadProviders(stop, f, nil)
 	if err != nil {
 		if stop.Err() != nil {
 			return errors.New("interrupted during render")
 		}
+		return err
+	}
+	native, err := manager.Render(stop, generation, providers, false, f.diagnostics)
+	if err != nil {
+		if stop.Err() != nil {
+			return errors.New("interrupted during render")
+		}
+		return err
+	}
+	raw, err := json.Marshal(native)
+	if err != nil {
+		return err
+	}
+	ctx, err := coreContext(stop, f.configDir)
+	if err != nil {
 		return err
 	}
 	options, err := engine.Parse(ctx, raw)
@@ -221,12 +209,18 @@ func cmdRun(args []string) error {
 	if !f.diagnostics && engine.LimitLogLevel(&options) {
 		logLimited()
 	}
+	if err := generation.Verify(); err != nil {
+		return err
+	}
 	instance, err := engine.Start(ctx, options)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return errors.New("interrupted during start")
 		}
 		return checkError("start", err, f.diagnostics)
+	}
+	if started != nil {
+		started()
 	}
 	<-stop.Done()
 	// A second signal now takes the default path, so a hung close can still

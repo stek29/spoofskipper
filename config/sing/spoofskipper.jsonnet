@@ -1,0 +1,277 @@
+// The site's metadata and optional builder overrides are private.
+local private = import 'local-spoofskipper.jsonnet';
+
+local default_config = {
+  // logging settings -- keep default
+  log: {},
+  // default dns server to use
+  default_dns: {
+    type: 'udp',
+    server: '77.88.8.8',
+  },
+  // dns server address of zapret's nat64 unbound
+  zapret_dns: {
+    type: 'udp',
+    server: '8.8.8.8',
+  },
+
+  // define additional dns servers
+  extra_dns_servers: [],
+  // additional dns.rules: after zapret/antizapret, just before default
+  extra_dns_rules: [],
+
+  // settings for tun inbound
+  tun: {
+    address: [
+      '172.19.0.1/30',
+      'fdfe:dcba:9876::1/126',
+    ],
+  },
+
+  // settings for the dns server inbound
+  dns_server: {
+    listen: '::',
+    listen_port: 53,
+  },
+
+  // always block
+  // these are blocked to stop apple private dns/private relay,
+  // and to stop firefox DoH
+  blocked_domains: [
+    'mask.icloud.com',
+    'mask-h2.icloud.com',
+    'mask-canary.icloud.com',
+    'mask.apple-dns.net',
+    'use-application-dns.net',
+  ],
+
+  fakeip_ttl: 300,
+
+  fakeip_dns: {
+    inet4_range: '48.0.0.0/21',
+    inet6_range: '3000::/18',
+  },
+
+
+  // extra route rules: applied before default tun outbound rule
+  extra_route_rules: [
+    // {
+    //   inbound: 'tun',
+    //   outbound: 'some-other-outbound',
+    //   // domain matching will only work for fakeip domains since sniff is explicity disabled
+    //   domain: [
+    //     'example.com',
+    //   ],
+    // },
+  ],
+
+  // outbound to use for tun traffic
+  tun_outbound: 'direct',
+  // destination rule-set routes, expanded by the Go engine
+  capture: [],
+  // HTTP client (shared tag or inline options) to use for geosites
+  gs_http_client: 'direct',
+  // explicit default client for remote rule-set downloads (sing-box 1.14+)
+  http_clients: [
+    { tag: 'direct', detour: 'direct' },
+  ],
+  default_http_client: 'direct',
+  // extra endpoints
+  endpoints: [],
+  // extra outbounds
+  outbounds: [],
+
+  // sing-geosite names to route to zapret
+  zapret_geosites: [
+    'youtube',
+  ],
+  // extra rule_sets to route to zapret
+  zapret_rule_sets: [],
+
+  // sing-geosite names to route to proxy
+  proxy_geosites: [],
+  // extra rule_sets to route to proxy
+  proxy_rule_sets: [
+    // 'local-proxy',
+    'antizapret',
+  ],
+
+  // geosites and extra rule-set tags whose AAAA, HTTPS, and SVCB queries get no answers
+  ipv4_only_geosites: [],
+  ipv4_only_rule_sets: [],
+
+  // extra rule sets
+  extra_rule_sets: [
+    // example for local rule_set
+    // {
+    //   tag: 'local-proxy',
+    //   type: 'local',
+    //   format: 'source',
+    //   path: '/config/local-proxy.json',
+    // },
+    {
+      tag: 'antizapret',
+      type: 'remote',
+      format: 'binary',
+      url: 'https://github.com/savely-krasovsky/antizapret-sing-box/releases/latest/download/antizapret.srs',
+      http_client: 'direct',
+    },
+  ],
+
+  // cache settings
+  cache_file: {
+    enabled: true,
+    path: '/data/cache.db',
+    store_fakeip: true,
+    store_dns: true,
+    rdrc_timeout: '1h',
+  },
+
+  // no external Clash API by default
+  clash_api: {},
+};
+
+{
+  schema_version: 1,
+  providers: std.get(private, 'providers', {}),
+  selection: std.get(private, 'selection', {}),
+  probes: std.get(private, 'probes', {}),
+  runtime: std.get(private, 'runtime', {}),
+
+  sing_box(subscriptions)::
+    local config = default_config + (
+      if std.objectHasAll(private, 'overrides') then private.overrides(subscriptions) else {}
+    );
+    local capture = assert std.isArray(config.capture) : 'capture must be an array'; [
+      { inbound: 'tun', outbound: config.tun_outbound } + entry
+      for entry in config.capture
+    ];
+
+    local geosite_rule_sets = [
+      {
+        tag: 'gs-%s' % geosite_name,
+        type: 'remote',
+        format: 'binary',
+        url: 'https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-%s.srs' % geosite_name,
+        http_client: config.gs_http_client,
+      }
+      for geosite_name in std.uniq(std.sort(
+        config.proxy_geosites + config.zapret_geosites + config.ipv4_only_geosites
+      ))
+    ];
+
+    local geosite_tags(names) = ['gs-' + n for n in std.uniq(std.sort(names))];
+
+    local proxy_rule_sets = std.sort(config.proxy_rule_sets + geosite_tags(config.proxy_geosites));
+    local zapret_rule_sets = std.sort(config.zapret_rule_sets + geosite_tags(config.zapret_geosites));
+    local hijack_rule_sets = std.sort(proxy_rule_sets + zapret_rule_sets);
+    local ipv4_only_rule_sets = std.uniq(std.sort(
+      config.ipv4_only_rule_sets + geosite_tags(config.ipv4_only_geosites)
+    ));
+
+    {
+      log: config.log,
+      http_clients: config.http_clients,
+      dns: {
+        servers: [
+          config.default_dns {
+            tag: 'default',
+          },
+          config.zapret_dns {
+            tag: 'zapret',
+          },
+          config.fakeip_dns {
+            tag: 'fakeip',
+            type: 'fakeip',
+          },
+        ] + config.extra_dns_servers,
+        rules: [
+          {
+            action: 'predefined',
+            rcode: 'NOERROR',
+            domain: config.blocked_domains,
+          },
+        ] + (if std.length(ipv4_only_rule_sets) > 0 then [
+               {
+                 action: 'predefined',
+                 rcode: 'NOERROR',
+                 query_type: ['AAAA', 'HTTPS', 'SVCB'],
+                 rule_set: ipv4_only_rule_sets,
+               },
+             ] else []) + [
+          {
+            server: 'zapret',
+            query_type: ['A', 'AAAA', 'CNAME'],
+            rule_set: zapret_rule_sets,
+          },
+          {
+            server: 'fakeip',
+            rewrite_ttl: config.fakeip_ttl,
+            query_type: ['A', 'AAAA', 'CNAME'],
+            rule_set: proxy_rule_sets,
+          },
+          {
+            // block HTTPS and SVCB records for domains which need to be hijacked
+            action: 'predefined',
+            rcode: 'NOERROR',
+            query_type: ['SVCB', 'HTTPS'],
+            rule_set: hijack_rule_sets,
+          },
+        ] + config.extra_dns_rules,
+      },
+      inbounds: [
+        config.tun {
+          type: 'tun',
+          tag: 'tun',
+          auto_route: true,
+          strict_route: true,
+        },
+        config.dns_server {
+          type: 'direct',
+          tag: 'dns-server',
+          sniff: false,
+        },
+      ],
+      endpoints: config.endpoints,
+      outbounds: config.outbounds + [
+        {
+          type: 'direct',
+          tag: 'direct',
+        },
+      ],
+      route: {
+        rules: [
+                 {
+                   inbound: 'dns-server',
+                   action: 'sniff',
+                 },
+                 {
+                   inbound: 'dns-server',
+                   protocol: 'dns',
+                   action: 'hijack-dns',
+                 },
+                 {
+                   ip_is_private: true,
+                   outbound: 'direct',
+                 },
+               ]
+               + config.extra_route_rules +
+               [
+                 {
+                   inbound: 'tun',
+                   outbound: config.tun_outbound,
+                 },
+               ],
+        rule_set: config.extra_rule_sets + geosite_rule_sets,
+        auto_detect_interface: true,
+        default_http_client: config.default_http_client,
+        default_domain_resolver: {
+          server: 'default',
+        },
+      },
+      experimental: {
+        cache_file: config.cache_file,
+        clash_api: config.clash_api,
+      },
+    } + (if std.length(capture) == 0 then {} else { capture: capture }),
+}

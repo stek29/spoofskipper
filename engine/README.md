@@ -1,7 +1,7 @@
 # spoofskipper engine
 
 A single Go binary that embeds sing-box and runs the outbound
-manager. It renders the existing Jsonnet configuration with go-jsonnet.
+manager. It evaluates a versioned Jsonnet configuration with go-jsonnet.
 
 This directory is a separate Go module licensed **GPL-3.0-or-later** (see
 `LICENSE`), because it links sing-box. The rest of the repository stays MIT.
@@ -27,7 +27,7 @@ and their results appear in status and logs.
 - `spoofskipper ctl refresh` forces a subscription refresh. `SIGUSR1`
   requests the same operation.
 - `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
-  in `local-manager.json` enables the optional HTTP dashboard.
+  in the `runtime` section enables the optional HTTP dashboard.
 
 The service emits JSON events with redacted errors and suppresses core
 logs by default. `serve -diagnostics` can expose configuration values in
@@ -47,7 +47,7 @@ other origins are rejected, and fetches ignore proxy environment variables.
 
 The engine uses the existing measurement-file schema and retains compatible
 evidence. Parser output changes can reset an outbound's history at cutover.
-The engine uses a small `stek29/sing-box` fork for atomic outbound/selector
+The engine uses a small `stek29/spoofskipper-sing-box` fork for atomic outbound/selector
 updates, independently owned leaf resources, and synchronized URLTest choices.
 Managed selectors keep their object identity across eligible updates.
 
@@ -81,37 +81,64 @@ Only active measurements update health, latency and scores. The status JSON
 reports deferrals started in `measurements.throughput_deferrals`, with each
 candidate's count, reason and current deadline. A deferral can end early.
 
+## Configuration
+
+Every configuration command loads `spoofskipper.jsonnet` from `-config-dir`.
+Use `-config` to select an alternate entrypoint by absolute path or by a path
+relative to `-config-dir`. Relative native asset paths and probe CA paths
+resolve against `-config-dir`. Relative Jsonnet imports resolve from the
+importing file.
+
+The entrypoint returns an object with `schema_version: 1` and a hidden
+`sing_box(subscriptions)` function. The shipped entrypoint explicitly imports
+the ignored `local-spoofskipper.jsonnet` for private values and optional site
+overrides. Keep credentials and site-specific expressions that embed them in
+private imports. Apply changes to a complete, stable configuration revision
+before requesting reload.
+
+| Section | Contents |
+| --- | --- |
+| `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
+| `selection` | `managed_selectors`, aliases, weights, priorities, rotation and shortlist policy |
+| `probes` | `enabled`, measurement endpoints, CA, timing and limits |
+| `runtime` | Dashboard address, revision and shutdown timeouts, bootstrap backoff |
+
+Omit metadata fields to use defaults. Engine metadata is validated before
+provider fetches. The native builder receives merged `outbounds` and `groups`
+from saved or refreshed snapshots. With no subscriptions, it receives
+`{outbounds: [], groups: {}}`. Provider URLs and headers belong in the static
+metadata. Use the builder argument to compose native outbounds and selectors.
+For the optional native Clash API, use sing-box's `experimental.clash_api`
+configuration.
+
 ## Other commands
 
-- `spoofskipper render`: renders `sing.jsonnet` from `-config-dir` (default
-  `/config`) with the merged provider snapshots from `-state-dir` (default
-  `/data`) and prints the result. The output contains credentials.
-- `spoofskipper check`: render, then build the sing-box instance without
-  starting it (`sing-box check`).
-- `spoofskipper run`: render and run the core until SIGINT/SIGTERM in
-  unmanaged mode.
-- `spoofskipper subs refresh`: fetch every provider in
-  `local-subs-config.json` and write the snapshots that succeeded to
-  `-state-dir`/providers; failed providers keep their last good snapshot.
-- `spoofskipper subs bootstrap`: the same, but writes nothing unless every
-  provider succeeds.
-- `spoofskipper subs parse -prefix P`: parse a body from stdin as provider
-  `P` and print the result without fetching. The output contains credentials.
-- `spoofskipper ruleset from-cidrs`: convert a newline-delimited CIDR list
-  from stdin to a sing-box source rule-set on stdout.
-- `warpgen`: unchanged, moved here from the repository root.
+- `spoofskipper render` renders native JSON from saved snapshots, expands
+  `capture` and flattens configured managed selectors. The output contains credentials.
+- `spoofskipper check` builds and checks the service's managed core
+  configuration from saved snapshots, including the reserved uplink and
+  managed TUN settings. The core stays stopped.
+- `spoofskipper run` renders and runs the unmanaged core until SIGINT or
+  SIGTERM. Native selector membership and defaults stay as authored.
+- `spoofskipper subs refresh` fetches the configured providers and writes
+  successful snapshots under `-state-dir`/providers. Failed providers keep
+  their last good snapshot.
+- `spoofskipper subs bootstrap` writes snapshots only if every provider succeeds.
+- `spoofskipper subs parse -prefix P` parses a body from stdin for provider
+  `P`. The output contains credentials.
+- `spoofskipper ruleset from-cidrs` converts newline-delimited CIDRs from
+  stdin to a sing-box source rule-set on stdout.
+- `warpgen` writes a WARP endpoint and recovery state.
 
-The render, check, and run commands redact Jsonnet and sing-box errors
-and suppress Jsonnet `std.trace` output by default. The unmanaged run
-command caps core logs at `info` unless `-diagnostics` is set. Relative paths
-in the core configuration resolve against `-config-dir`, and a render is
-bounded at 60 seconds.
+By default, configuration commands redact errors and suppress Jsonnet
+`std.trace`. The unmanaged run command caps core logs at `info` unless
+`-diagnostics` is set. A Jsonnet evaluation is bounded at 60 seconds.
 
 The subscription parser uses podkop-engine's `sharelink` to decode VLESS,
 Trojan, Shadowsocks, VMess, SOCKS, HTTP(S), Hysteria 1 and 2, TUIC, AnyTLS
 and NaiveProxy links. The current engine build lacks NaiveProxy runtime
 support. Upstream sing-box lacks xHTTP and VLESS encryption, which the
-decoder refuses until the planned fork adds support. Providers exclude
+decoder refuses because the pinned core does not support them. Providers exclude
 xHTTP by default. The decoder also refuses links with certificate hashes
 (`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
 hashes. Well-formed link tags stay compatible with Python while
@@ -144,9 +171,10 @@ From the route-subnets checkout, with a prebuilt `cidrs.jsonl` and the
 ```
 
 Put the resulting file in the configuration directory and declare its tag in
-`extra_rule_sets` in your `config.jsonnet`. Use `capture` to route matching
-traffic already entering the TUN. For example, use TCP ports 80 and 443 and
-UDP port 443 for `ss-tcp1620`, and all ports for `ss-telegram`:
+`extra_rule_sets` inside `overrides` in `local-spoofskipper.jsonnet`. Use
+`capture` to route matching traffic already entering the TUN. The example uses
+TCP ports 80 and 443 and UDP port 443 for `ss-tcp1620`, and all ports for
+`ss-telegram`.
 
 ```jsonnet
 {
@@ -199,9 +227,51 @@ docker build -t spoofskipper-engine:local .
 docker run --rm --network none spoofskipper-engine:local version
 ```
 
-When rolling back to the Python manager, use the saved `sing-box` image
-digest with the matching deployment definition and configuration and state
-backups.
+## Migrate a legacy Go configuration
+
+Use the previous Go image with its matching legacy configuration and the
+published v1 candidate image. Start with quiesced config and state copies
+that include the saved provider snapshots. Migration needs the shipped
+legacy template from commit `06bc3a6` and matching inputs.
+
+From the repository root, stage the migration with two locally available
+images and a new output directory outside any Git checkout.
+
+```sh
+python3 scripts/migrate-engine-config.py \
+  --legacy-image "$LEGACY_ENGINE_IMAGE" \
+  --candidate-image "$CANDIDATE_ENGINE_IMAGE" \
+  --config-dir "$LEGACY_CONFIG_COPY" \
+  --state-dir "$LEGACY_STATE_COPY" \
+  --output-dir "$MIGRATION_OUTPUT"
+```
+
+The tool copies both inputs to owner-only `backup/` and checks a private
+staging tree. Both images run with networking disabled and read-only mounts.
+The tool converts the legacy provider and manager metadata, preserves supported
+private Jsonnet expressions as an optional site override, compares metadata
+and native renders, then runs the v1 managed `check`. The final `candidate/`
+appears on success. A failed validation retains the backup, reports only the
+failure stage and leaves the source files untouched. Run a retry with a new
+output directory. Two local executables can be used via `--legacy-binary` and
+`--candidate-binary` when assets resolve on the host. Use the image mode for
+configurations with absolute container paths.
+
+The tool preserves provider order and prefixes, headers and transforms. It
+omits legacy optional values that used null to select their default, and
+drops the obsolete `probe_port` and `clash_api_port` manager settings.
+Supported legacy snapshot imports and direct subscription extvar references
+in the site's override become explicit builder input. The tool rejects
+unsupported fields, imports outside the staged tree, and helpers that still
+require legacy subscription injection. Keep site overrides private until
+their contents are reviewed for publication.
+
+For cutover, keep the backup and legacy image available. Activate the
+published v1 image with the validated configuration, using its matching
+state copy. Verify DNS, capture, actual egress through representative
+selectors and restart recovery. Roll back by restoring the prior image with
+its matching configuration and state. A Python manager deployment also
+requires its saved image digest and deployment definition.
 
 ## Build and test
 
@@ -217,4 +287,5 @@ them. `with_gvisor` is needed by the WireGuard (WARP) endpoint.
 
 The Go tests cover rendering the shipped Jsonnet template from synthetic
 saved provider snapshots and parsing a subscription body from stdin. These
-tests run offline with no private configuration.
+tests run offline with no private configuration. From the repository root,
+run `python3 scripts/test_migrate_engine_config.py` for the migration tests.

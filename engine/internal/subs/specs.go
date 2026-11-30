@@ -8,14 +8,15 @@ import (
 	"errors"
 	"io"
 	"math"
-	"os"
-	"path/filepath"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
 
 	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
-
-// SpecsFile is the private subscription list in the config directory.
-const SpecsFile = "local-subs-config.json"
 
 // Spec is one subscription entry.
 type Spec struct {
@@ -27,40 +28,26 @@ type Spec struct {
 	Raw map[string]any
 }
 
-// Config is the whole specs file.
+// Config stores the validated provider metadata.
 type Config struct {
 	Subscriptions []Spec
-	// Raw is the whole file; outbound_settings is validated when refreshing,
-	// as in Python, so a bad value does not stop rendering from snapshots.
+	// Raw holds the validated provider section and must never be logged.
 	Raw map[string]any
 	// Fingerprints is the outbound_settings.fingerprints uTLS pool.
 	Fingerprints []string
 }
 
-// Configured reports whether any provider is configured. Like the Python
-// manager's Providers.configured, an empty list means none: the config
-// directory then renders as is.
+// Configured reports whether any provider is configured.
 func (c Config) Configured() bool { return len(c.Subscriptions) > 0 }
 
 // errSpecs never quotes the file: it holds URLs and headers.
 var errSpecs = errors.New("invalid subscription specs")
 
-// ReadConfig mirrors subscriptions.read_specs. A missing file means no
-// providers.
-func ReadConfig(configDir string) (Config, error) {
-	data, err := os.ReadFile(filepath.Join(configDir, SpecsFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return Config{}, nil
-	}
-	if err != nil {
-		return Config{}, err
-	}
-	var raw map[string]any
-	if err := decodeSingleJSON(data, &raw); err != nil || raw == nil {
-		return Config{}, errSpecs
-	}
+// ParseConfig validates v1 provider metadata before any snapshot or network I/O.
+// The envelope loader validates the provider section's top-level keys.
+func ParseConfig(raw map[string]any) (Config, error) {
 	list, ok := raw["subscriptions"].([]any)
-	if !ok {
+	if _, present := raw["subscriptions"]; !ok && present {
 		return Config{}, errors.New("subscriptions must be a list of objects")
 	}
 	var config Config
@@ -71,16 +58,6 @@ func ReadConfig(configDir string) (Config, error) {
 			return Config{}, errors.New("subscriptions must be a list of objects")
 		}
 		spec := Spec{Raw: entry}
-		if value, present := entry["prefix"]; present {
-			if spec.Prefix, ok = value.(string); !ok {
-				return Config{}, errors.New("provider prefixes must be unique")
-			}
-		} else {
-			entry["prefix"] = ""
-		}
-		if _, err := transform.ReadHeaders(entry["headers"]); err != nil {
-			return Config{}, err
-		}
 		if value, present := entry["refresh_seconds"]; present {
 			// Python accepts int or float, but not bool, in (0, max float].
 			number, ok := value.(json.Number)
@@ -90,17 +67,109 @@ func ReadConfig(configDir string) (Config, error) {
 			}
 			spec.RefreshSeconds = seconds
 		}
+		if err := validateSpec(entry); err != nil {
+			return Config{}, err
+		}
+		if value, present := entry["prefix"]; present {
+			if spec.Prefix, ok = value.(string); !ok {
+				return Config{}, errors.New("provider prefixes must be unique")
+			}
+		}
 		if seen[spec.Prefix] {
 			return Config{}, errors.New("provider prefixes must be unique")
 		}
 		seen[spec.Prefix] = true
 		config.Subscriptions = append(config.Subscriptions, spec)
 	}
-	if config.Fingerprints, err = transform.ReadFingerprints(raw); err != nil {
+	if err := validateOutboundSettings(raw); err != nil {
 		return Config{}, err
 	}
+	fingerprints, err := transform.ReadFingerprints(raw)
+	if err != nil {
+		return Config{}, err
+	}
+	config.Fingerprints = fingerprints
 	config.Raw = raw
 	return config, nil
+}
+
+func validateSpec(entry map[string]any) error {
+	if !nonNullFields(entry, "url", "prefix", "refresh_seconds", "headers", "name_regex",
+		"ignore_regex", "group_exclude_regex", "group_fallback", "tag_template", "group_template",
+		"exclude_transport_types") {
+		return errSpecs
+	}
+	options, err := transform.ParseOptions(entry)
+	if err != nil {
+		return err
+	}
+	if !validProviderURL(options.URL) {
+		return errors.New("invalid subscription URL")
+	}
+	if _, err := transform.ReadHeaders(entry["headers"]); err != nil {
+		return err
+	}
+	return options.ValidateTemplates()
+}
+
+func validProviderURL(raw string) bool {
+	if strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return false
+	}
+	u := req.URL
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		address, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !address.Is6() {
+			return false
+		}
+	} else if strings.Contains(u.Hostname(), ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && n > 0
+	}
+	return true
+}
+
+func validateOutboundSettings(raw map[string]any) error {
+	value, present := raw["outbound_settings"]
+	if !present {
+		return nil
+	}
+	settings, ok := value.(map[string]any)
+	invalid := errors.New("invalid outbound_settings")
+	if !ok || !nonNullFields(settings, "global", "types", "fingerprints") {
+		return invalid
+	}
+	_, types, err := transform.ReadOutboundSettings(raw)
+	if err != nil {
+		return err
+	}
+	if entries, ok := settings["types"].(map[string]any); ok {
+		for typ, value := range entries {
+			if typ == "" || value == nil || types[typ] == nil {
+				return invalid
+			}
+		}
+	}
+	return nil
+}
+
+func nonNullFields(obj map[string]any, allowed ...string) bool {
+	for key, value := range obj {
+		if value == nil || !slices.Contains(allowed, key) {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeSingleJSON(data []byte, target any) error {
@@ -113,14 +182,4 @@ func decodeSingleJSON(data []byte, target any) error {
 		return errors.New("trailing JSON data")
 	}
 	return nil
-}
-
-// ReadSpecs returns the configured subscriptions in order, or nil when there
-// are none (see Config.Configured).
-func ReadSpecs(configDir string) ([]Spec, error) {
-	config, err := ReadConfig(configDir)
-	if err != nil || !config.Configured() {
-		return nil, err
-	}
-	return config.Subscriptions, nil
 }

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
 	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
@@ -57,23 +58,18 @@ func logJSON(out io.Writer) subs.Logger {
 }
 
 func cmdSubsRefresh(command string, args []string) error {
-	flags := flag.NewFlagSet("subs "+command, flag.ContinueOnError)
-	configDir := flags.String("config-dir", "/config", "private configuration directory")
-	stateDir := flags.String("state-dir", "/data", "state directory; snapshots go to providers/")
-	if err := flags.Parse(args); err != nil {
+	f, err := parseRenderFlags("subs "+command, args)
+	if err != nil {
 		return err
-	}
-	if flags.NArg() > 0 {
-		return fmt.Errorf("subs %s: unexpected argument %q (flags only)", command, flags.Arg(0))
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	providers, err := subs.NewProviders(*configDir, *stateDir, 0, subs.Fetcher{}, logJSON(os.Stdout))
+	generation, providers, err := loadProviders(ctx, f, logJSON(os.Stdout))
 	if err != nil {
 		return err
 	}
 	if command == "bootstrap" {
-		return subs.Bootstrap(ctx, providers)
+		return subs.BootstrapWithVerification(ctx, providers, generation.Verify)
 	}
 	pending, err := providers.Refresh(ctx, nil, true, nil)
 	if err != nil {
@@ -82,6 +78,9 @@ func cmdSubsRefresh(command string, args []string) error {
 	if ctx.Err() != nil {
 		return errors.New("interrupted; nothing committed")
 	}
+	if err := generation.Verify(); err != nil {
+		return err
+	}
 	return providers.Commit(pending)
 }
 
@@ -89,7 +88,8 @@ func cmdSubsRefresh(command string, args []string) error {
 // script can feed the same body to Python and Go.
 func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("subs parse", flag.ContinueOnError)
-	configDir := flags.String("config-dir", "/config", "private configuration directory")
+	var f renderFlags
+	bindConfigFlags(flags, &f.configDir, &f.configFile, &f.diagnostics)
 	prefix := flags.String("prefix", "", "provider prefix")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -97,14 +97,15 @@ func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("subs parse: unexpected argument %q (flags only)", flags.Arg(0))
 	}
-	config, err := subs.ReadConfig(*configDir)
+	generation, err := config.Load(context.Background(), f.configDir, f.configFile, f.diagnostics)
 	if err != nil {
 		return err
 	}
+	providers := generation.Providers
 	var spec *subs.Spec
-	for i := range config.Subscriptions {
-		if config.Subscriptions[i].Prefix == *prefix {
-			spec = &config.Subscriptions[i]
+	for i := range providers.Subscriptions {
+		if providers.Subscriptions[i].Prefix == *prefix {
+			spec = &providers.Subscriptions[i]
 		}
 	}
 	if spec == nil {
@@ -121,7 +122,7 @@ func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	global, types, err := transform.ReadOutboundSettings(config.Raw)
+	global, types, err := transform.ReadOutboundSettings(providers.Raw)
 	if err != nil {
 		return err
 	}
@@ -132,7 +133,10 @@ func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	if output, err = transform.ApplyOutboundSettings(output, global, types); err != nil {
 		return err
 	}
-	output = transform.AssignFingerprints(output, config.Fingerprints)
+	output = transform.AssignFingerprints(output, providers.Fingerprints)
+	if err := generation.Verify(); err != nil {
+		return err
+	}
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(output)
