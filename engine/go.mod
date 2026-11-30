@@ -7,6 +7,7 @@ require (
 	github.com/google/go-jsonnet v0.22.0
 	github.com/sagernet/sing v0.9.7-0.20261023115459-5dc452e537bf
 	github.com/sagernet/sing-box v1.14.4
+	github.com/stretchr/testify v1.12.0
 )
 
 require (
@@ -193,6 +194,7 @@ require (
 	lukechampine.com/blake3 v1.3.0 // indirect
 	sigs.k8s.io/yaml v1.4.0 // indirect
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/ViRb3/wgcf/v2 => github.com/stek29/wgcf/v2 v2.3.1-0.20260918192232-e49d1bfdd54f

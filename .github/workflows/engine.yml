@@ -37,6 +37,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - run: python3 -m unittest discover -s engine/scripts -p 'test_*.py'
       - run: sudo apt-get update && sudo apt-get install -y jsonnet
       - run: make -C engine build
       - run: python3 engine/scripts/render-parity.py --go-binary engine/bin/spoofskipper --fixture engine/testdata/parity
