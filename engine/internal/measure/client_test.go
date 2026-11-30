@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,12 +26,9 @@ func probeServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, Conf
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	ca := filepath.Join(t.TempDir(), "probe-ca.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	return server, Config{
-		URLs: []string{server.URL + "/?bytes={bytes}", server.URL + "/static"}, CABundle: ca,
+		URLs: []string{server.URL + "/?bytes={bytes}", server.URL + "/static"}, CABundlePEM: ca,
 		ProbeTimeout: 2 * time.Second, ProbeStallTimeout: time.Second, ThroughputSeconds: time.Second,
 		SkipBytes: 32 * 1024, EvidenceBytes: ThresholdBytes, MaxBytes: 8 * ThresholdBytes, RateCapMbps: 0.1,
 		DirectTag: "direct",
@@ -189,7 +185,7 @@ func TestProbeResponseRejections(t *testing.T) {
 	if dials.Load() != int32(len(tests)) {
 		t.Fatal("probe followed a redirect")
 	}
-	config.CABundle = ""
+	config.CABundlePEM = nil
 	client = testClient(t, config, testDial)
 	if got := client.Run(t.Context(), "candidate", Gate, 0); got.OK || got.Error != "TLS certificate rejected" {
 		t.Fatalf("untrusted CA: %+v", got)

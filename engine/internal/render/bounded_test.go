@@ -5,36 +5,37 @@ package render
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
+	"time"
 )
 
-func TestRenderBusy(t *testing.T) {
-	evaluation.Lock()
-	evaluation.running, evaluation.stuck = true, true
-	evaluation.Unlock()
-	defer func() { evaluation.Lock(); evaluation.running, evaluation.stuck = false, false; evaluation.Unlock() }()
-	_, err := Evaluate(context.Background(), Input{Template: "unused.jsonnet"})
+func TestBoundedEvaluationCancellationHoldsGuard(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	start, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		until := time.Now().Add(time.Second)
+		for running, _ := RenderState(); running && time.Now().Before(until); running, _ = RenderState() {
+			time.Sleep(time.Millisecond)
+		}
+	})
+	go func() {
+		<-start
+		cancel()
+	}()
+	_, err := EvaluateBounded(ctx, false, func() (string, error) {
+		close(start)
+		<-release
+		return "{}", nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+	_, err = EvaluateBounded(t.Context(), false, func() (string, error) { return "", nil })
 	if !errors.Is(err, ErrRenderBusy) {
 		t.Fatalf("got %v", err)
 	}
 	if running, stuck := RenderState(); !running || !stuck {
 		t.Fatal("lost stuck evaluation state")
-	}
-}
-
-func TestConfigDirectoryExtVar(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "sing.jsonnet")
-	if err := os.WriteFile(path, []byte(`{directory: std.extVar('config_dir')}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := Evaluate(context.Background(), Input{Template: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c["directory"] != dir {
-		t.Fatal("incorrect config directory")
 	}
 }

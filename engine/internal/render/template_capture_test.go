@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package render
+package render_test
 
 import (
 	"context"
@@ -8,37 +8,52 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/stek29/spoofskipper/engine/internal/config"
+	"github.com/stek29/spoofskipper/engine/internal/render"
 )
 
 func TestShippedTemplateCapture(t *testing.T) {
-	template, err := os.ReadFile("../../../config/sing/sing.jsonnet")
+	template, err := os.ReadFile("../../../config/sing/spoofskipper.jsonnet")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{"sing.jsonnet": string(template), "config.jsonnet": `{}`})
-	in := Input{Template: filepath.Join(dir, "sing.jsonnet")}
-	baseline, err := Render(context.Background(), in)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), template, 0600); err != nil {
 		t.Fatal(err)
 	}
-	writeFiles(t, dir, map[string]string{"config.jsonnet": `{capture: []}`})
-	empty, err := Render(context.Background(), in)
-	if err != nil || !reflect.DeepEqual(baseline, empty) {
-		t.Fatalf("empty capture changed template output: %v", err)
+	build := func(site string) render.Config {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "local-spoofskipper.jsonnet"), []byte(site), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		generation, err := config.Load(ctx, dir, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, err := generation.Build(ctx, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := generation.Verify(); err != nil {
+			t.Fatal(err)
+		}
+		return native
 	}
-	writeFiles(t, dir, map[string]string{"config.jsonnet": `{
+	baseline := build(`{}`)
+	empty := build(`{ overrides(subscriptions):: { capture: [] } }`)
+	if !reflect.DeepEqual(baseline, empty) {
+		t.Fatal("empty capture changed template output")
+	}
+	captured := build(`{ overrides(subscriptions):: {
   extra_rule_sets: [{type: 'inline', tag: 'fixture', rules: [{ip_cidr: ['192.0.2.0/24']}]}],
   capture: [{rule_set: 'fixture', network: 'tcp', port: [443]}],
-}`})
-	config, err := Render(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := config["capture"]; exists {
+} }`)
+	if _, exists := captured["capture"]; exists {
 		t.Fatal("capture metadata survived rendering")
 	}
-	rules := config["route"].(map[string]any)["rules"].([]any)
+	rules := captured["route"].(map[string]any)["rules"].([]any)
 	oldRules := baseline["route"].(map[string]any)["rules"].([]any)
 	if len(rules) != len(oldRules)+1 || !reflect.DeepEqual(rules[:3], oldRules[:3]) || !reflect.DeepEqual(rules[4:], oldRules[3:]) {
 		t.Fatal("capture changed DNS/private rule precedence or TUN fallback")

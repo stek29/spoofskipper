@@ -84,7 +84,7 @@ func TestHotActivationPersistenceAndDrain(t *testing.T) {
 		assertHotState(t, l, next.raw, true)
 		return &drained, nil
 	}
-	if err := l.applyPrepared(ctx, next); err != nil {
+	if err := l.applyPrepared(ctx, next, nil); err != nil {
 		t.Fatal(err)
 	}
 	assertHotState(t, l, next.raw, false)
@@ -94,7 +94,7 @@ func TestHotActivationPersistenceAndDrain(t *testing.T) {
 	if err := l.expireRetired(l.retireAt.Add(-time.Millisecond)); err != nil || drained != 0 {
 		t.Fatalf("closed retirement early: %v", err)
 	}
-	if err := l.applyPrepared(ctx, hotFixture(t, "third.invalid")); err != nil {
+	if err := l.applyPrepared(ctx, hotFixture(t, "third.invalid"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if !core.closed || len(factory.starts) != 1 || drained != 1 {
@@ -115,7 +115,7 @@ func TestHotActivationFailedPublishRestoresOldGeneration(t *testing.T) {
 		assertHotState(t, l, next.raw, true)
 		return nil, failed
 	}
-	if err := l.applyPrepared(context.Background(), next); !errors.Is(err, failed) {
+	if err := l.applyPrepared(context.Background(), next, nil); !errors.Is(err, failed) {
 		t.Fatalf("got %v", err)
 	}
 	assertHotState(t, l, old.raw, false)
@@ -143,7 +143,7 @@ func TestHotActivationMarkerFailureIsFatal(t *testing.T) {
 		}
 		return &drained, nil
 	}
-	if err := l.applyPrepared(context.Background(), next); !errors.Is(err, ErrRecovery) {
+	if err := l.applyPrepared(context.Background(), next, nil); !errors.Is(err, ErrRecovery) {
 		t.Fatalf("got %v, want fatal recovery error", err)
 	}
 	if u.aborts != 0 || !bytes.Equal(l.Current, old.raw) {

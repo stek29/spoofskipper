@@ -11,9 +11,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/control"
 	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/measure"
@@ -26,6 +29,7 @@ import (
 
 type Options struct {
 	ConfigDir   string
+	Config      string
 	StateDir    string
 	Socket      string
 	Diagnostics bool
@@ -85,13 +89,23 @@ func (s *Service) Request(command string) error {
 
 func (s *Service) Status() any { return s.status.Load().(Status) }
 
-func (s *Service) loadSettings() settings.Settings {
-	cfg, err := settings.Load(s.options.ConfigDir)
-	if err != nil {
-		s.options.Log("settings_invalid", map[string]any{"probes_enabled": false, "managed_selectors": []string{}})
-		return settings.Defaults()
-	}
-	return cfg
+type refreshJob struct {
+	cancel     context.CancelFunc
+	metadata   chan *config.Generation
+	proceed    chan struct{}
+	result     chan *prepared
+	attempts   map[string]time.Time
+	cached     bool
+	force      bool
+	superseded bool
+	generation *config.Generation
+}
+
+type activeRuntime struct {
+	settings   settings.Settings
+	caPEM      []byte
+	config     render.Config
+	candidates []policy.Candidate
 }
 
 func (s *Service) Run(parent context.Context) error {
@@ -112,148 +126,225 @@ func (s *Service) Run(parent context.Context) error {
 	defer lifecycle.Close()
 	probes := scheduler.New(filepath.Join(s.options.StateDir, "measurements.json"), s.options.Log)
 	defer probes.Close()
-	cfg := s.loadSettings()
-	activeSettings := settings.Defaults()
-	if err := server.Listen(cfg.DashboardListen); err != nil {
-		s.options.Log("dashboard_listen_failed", nil)
-	}
 	if err := lifecycle.Recover(ctx); err != nil {
 		return err
 	}
-	if lifecycle.Core != nil {
-		if config, err := render.Decode(lifecycle.Current); err == nil {
-			// Saved routing is usable immediately; ownership waits for a checked
-			// render under the current settings and provider definitions.
-			if err := probes.Configure(ctx, lifecycle.Core, nil, config, nil, settings.Defaults()); err != nil {
-				s.options.Log("scheduler_configure_failed", nil)
-			}
-		}
-	}
+
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	attempts := map[string]time.Time{}
-	var taskAttempts map[string]time.Time
 	next := time.Now()
-	backoff := seconds(cfg.BootstrapBackoffSeconds)
-	results := make(chan *prepared, 1)
-	var taskCancel context.CancelFunc
-	var retrySnapshots map[string]*subs.Snapshot
-	working, cached, force, queuedReload, queuedRefresh := false, true, false, false, false
+	var backoff time.Duration
+	var job *refreshJob
+	var retry *prepared
+	var active activeRuntime
+	var dashboard string
+	cached, force := true, false
 	lastEvent := "manager_started"
 	lastUpdate := time.Now()
 	defer func() {
-		if taskCancel != nil {
-			taskCancel()
-			<-results
+		if job != nil {
+			job.cancel()
+			<-job.result
 		}
 	}()
 	update := func() {
 		_, stuck := render.RenderState()
-		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: working, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot()})
+		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot()})
 	}
-	for {
-		if !working && !time.Now().Before(next) {
-			cfg = s.loadSettings()
-			probes.Restrict(cfg)
-			if err := server.Listen(cfg.DashboardListen); err != nil {
-				s.options.Log("dashboard_listen_failed", nil)
+	restrict := func(cfg settings.Settings) {
+		probes.Restrict(cfg)
+		active.settings.ProbesEnabled = active.settings.ProbesEnabled && cfg.ProbesEnabled
+		active.settings.ManagedSelectors = slices.DeleteFunc(slices.Clone(active.settings.ManagedSelectors), func(tag string) bool {
+			return !active.settings.ProbesEnabled || !slices.Contains(cfg.ManagedSelectors, tag)
+		})
+		if dashboard != "" && dashboard != cfg.DashboardListen {
+			if err := server.Listen(""); err != nil {
+				s.options.Log("dashboard_close_failed", nil)
 			}
-			taskCtx, stop := context.WithCancel(ctx)
-			taskCancel = stop
-			core := lifecycle.Core
-			working = true
-			cachedOnly, forceFetch, pending := cached, force, retrySnapshots
-			cached, force = false, false
-			taskAttempts = maps.Clone(attempts)
-			go func(cfg settings.Settings) {
-				result := s.refresh(taskCtx, core, cfg, taskAttempts, cachedOnly, forceFetch, pending)
-				results <- result
-			}(cfg)
+			dashboard = ""
 		}
+	}
+	configure := func() {
+		if err := configureProbes(ctx, probes, lifecycle.Core, active); err != nil {
+			active.settings.ProbesEnabled = false
+			active.settings.ManagedSelectors = nil
+			s.options.Log("scheduler_configure_failed", nil)
+		}
+	}
+	request := func(command string) {
+		if job != nil {
+			job.superseded = true
+			job.cancel()
+		}
+		cached, force = command == "reload", command == "refresh"
+		retry = nil
+		next = time.Now()
+	}
+	drainRequests := func() {
+		for {
+			select {
+			case command := <-s.requests:
+				request(command)
+			default:
+				return
+			}
+		}
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		drainRequests()
+		if job == nil && !time.Now().Before(next) {
+			job = s.startRefresh(ctx, lifecycle.Core, attempts, cached, force, retry)
+			cached, force = false, false
+		}
+		var metadata <-chan *config.Generation
+		var results <-chan *prepared
+		if job != nil {
+			metadata = job.metadata
+			if metadata == nil {
+				results = job.result
+			}
+		}
+
 		update()
 		select {
 		case <-ctx.Done():
 			return nil
 		case command := <-s.requests:
-			if command == "refresh" {
-				queuedRefresh = true
-			} else {
-				queuedReload = true
-			}
-			probes.Restrict(s.loadSettings())
-			if taskCancel != nil {
-				taskCancel()
-			} else {
-				cached, force = !queuedRefresh, queuedRefresh
-				queuedReload, queuedRefresh = false, false
-				retrySnapshots = nil
-				next = time.Now()
-			}
-		case result := <-results:
-			taskCancel()
-			taskCancel = nil
-			working = false
-			if queuedReload || queuedRefresh {
-				cached, force = !queuedRefresh, queuedRefresh
-				queuedReload, queuedRefresh = false, false
-				retrySnapshots = nil
-				next = time.Now()
+			request(command)
+		case generation := <-metadata:
+			job.metadata = nil
+			drainRequests()
+			if job.superseded {
 				continue
 			}
-			attempts = taskAttempts
+			if generation == nil {
+				restrict(settings.Defaults())
+				s.options.Log("config_metadata_invalid", nil)
+				continue
+			}
+			job.generation = generation
+			restrict(generation.Settings)
+			close(job.proceed)
+		case result := <-results:
+			drainRequests()
+			job.cancel()
+			if job.superseded {
+				job = nil
+				continue
+			}
+			generation := job.generation
+			cfg := settings.Defaults()
+			if generation != nil {
+				cfg = generation.Settings
+			}
+
+			quiesced := false
+			verified := false
 			if result.err == nil {
-				probes.Invalidate()
-				result.err = lifecycle.applyPrepared(ctx, result)
+				result.err = lifecycle.applyPrepared(ctx, result, func() error {
+					drainRequests()
+					if job.superseded {
+						return context.Canceled
+					}
+					probes.Invalidate()
+					quiesced = true
+					err := generation.Verify()
+					verified = true
+					drainRequests()
+					if job.superseded {
+						return context.Canceled
+					}
+					return err
+				})
 				if errors.Is(result.err, ErrRecovery) {
+					job = nil // The completed worker's result has already been consumed.
 					return result.err
 				}
 				if result.err == nil {
-					if err := s.configure(ctx, probes, lifecycle.Core, result.config, result.candidates, cfg); err != nil {
-						s.options.Log("scheduler_configure_failed", nil)
-					}
-					activeSettings = cfg
-					result.err = result.commit(attempts)
-				} else if lifecycle.Core != nil {
-					// Rebuild the old scheduler under the new ownership restrictions.
-					if old, err := render.Decode(lifecycle.Current); err == nil {
-						restricted := activeSettings
-						restricted.ManagedSelectors = nil
-						for _, tag := range activeSettings.ManagedSelectors {
-							for _, allowed := range cfg.ManagedSelectors {
-								if tag == allowed {
-									restricted.ManagedSelectors = append(restricted.ManagedSelectors, tag)
-								}
-							}
+					active = activeRuntime{settings: cfg, caPEM: generation.ProbeCAPEM, config: result.config, candidates: result.candidates}
+					configure()
+					if dashboard != cfg.DashboardListen {
+						if err := server.Listen(cfg.DashboardListen); err != nil {
+							s.options.Log("dashboard_listen_failed", nil)
+						} else {
+							dashboard = cfg.DashboardListen
 						}
-						restricted.ProbesEnabled = activeSettings.ProbesEnabled && cfg.ProbesEnabled
-						candidates, _, err := candidateGraph(old, result.providers, result.providers.Snapshots, restricted)
-						if err == nil {
-							_ = s.configure(ctx, probes, lifecycle.Core, old, candidates, restricted)
-						}
-						activeSettings = restricted
 					}
+				} else if quiesced && lifecycle.Core != nil && !errors.Is(result.err, config.ErrInputsChanged) {
+					// A rollback can replace the core. Restore only the previously
+					// active policy that survived the metadata revocations.
+					configure()
 				}
 			}
-			next = result.next
-			lastUpdate = time.Now()
+			if result.err != nil && generation != nil && !verified && !job.superseded &&
+				!errors.Is(result.err, render.ErrRenderBusy) && !errors.Is(result.err, render.ErrRenderTimeout) {
+				if err := generation.Verify(); err != nil {
+					result.err = err
+				}
+			}
 			if result.err != nil {
-				lastEvent = "refresh_failed"
-				fields := map[string]any{}
-				if s.options.Diagnostics {
-					fields["diagnostic"] = result.err.Error()
-				}
-				s.options.Log(lastEvent, fields)
-				if lifecycle.Core == nil {
-					retrySnapshots = result.snapshots
-					next = time.Now().Add(backoff)
-					backoff = min(backoff*2, seconds(cfg.BootstrapBackoffMaxSeconds))
-				} else if next.Before(time.Now().Add(5 * time.Second)) {
-					next = time.Now().Add(5 * time.Second)
-				}
+				drainRequests()
+			}
+			if job.superseded {
+				job = nil
+				continue
+			}
+
+			lastUpdate = time.Now()
+			next = result.next
+			if errors.Is(result.err, config.ErrInputsChanged) || errors.Is(result.err, render.ErrRenderBusy) {
+				restrict(settings.Defaults())
+				retry = nil
+				cached, force = job.cached, job.force
+				next = lastUpdate.Add(250 * time.Millisecond)
+			} else if generation == nil || errors.Is(result.err, render.ErrRenderTimeout) {
+				cached, force = job.cached, job.force
+				retry = nil
 			} else {
+				attempts = job.attempts
+			}
+			job = nil
+
+			if result.err == nil {
 				lastEvent = "refresh_completed"
-				retrySnapshots = nil
-				backoff = seconds(cfg.BootstrapBackoffSeconds)
+				retry = nil
+				backoff = 0
+				if err := result.commit(attempts); err != nil {
+					lastEvent = "provider_persist_failed"
+					s.options.Log(lastEvent, nil)
+				} else {
+					next = result.next
+				}
+				continue
+			}
+
+			lastEvent = "refresh_failed"
+			fields := map[string]any{}
+			if s.options.Diagnostics {
+				fields["diagnostic"] = result.err.Error()
+			}
+			s.options.Log(lastEvent, fields)
+			if errors.Is(result.err, config.ErrInputsChanged) || errors.Is(result.err, render.ErrRenderBusy) {
+				continue
+			}
+			if lifecycle.Core == nil {
+				if generation != nil && !errors.Is(result.err, render.ErrRenderTimeout) {
+					retry = result
+				}
+				if backoff == 0 {
+					backoff = seconds(cfg.BootstrapBackoffSeconds)
+				}
+				limit := seconds(cfg.BootstrapBackoffMaxSeconds)
+				backoff = min(backoff, limit)
+				next = lastUpdate.Add(backoff)
+				backoff += min(backoff, limit-backoff)
+			} else if next.Before(lastUpdate.Add(5 * time.Second)) {
+				next = lastUpdate.Add(5 * time.Second)
 			}
 		case now := <-ticker.C:
 			if err := lifecycle.expireRetired(now); err != nil {
@@ -264,8 +355,42 @@ func (s *Service) Run(parent context.Context) error {
 	}
 }
 
-func (s *Service) refresh(ctx context.Context, core Core, cfg settings.Settings, attempts map[string]time.Time, cached, force bool, pending map[string]*subs.Snapshot) *prepared {
-	result := &prepared{next: time.Now().Add(seconds(cfg.RefreshSeconds)), snapshots: pending}
+func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[string]time.Time, cached, force bool, retry *prepared) *refreshJob {
+	ctx, cancel := context.WithCancel(ctx)
+	job := &refreshJob{
+		cancel: cancel, metadata: make(chan *config.Generation, 1),
+		proceed: make(chan struct{}), result: make(chan *prepared, 1),
+		attempts: maps.Clone(attempts), cached: cached, force: force,
+	}
+	metadata := job.metadata
+	go func() {
+		generation, err := config.Load(ctx, s.options.ConfigDir, s.options.Config, s.options.Diagnostics)
+		if err == nil {
+			err = generation.Verify()
+		}
+		if err != nil {
+			metadata <- nil
+			job.result <- &prepared{err: err}
+			return
+		}
+		metadata <- generation
+		select {
+		case <-ctx.Done():
+			job.result <- &prepared{err: ctx.Err()}
+		case <-job.proceed:
+			job.result <- s.refresh(ctx, core, generation, job.attempts, cached, force, retry)
+		}
+	}()
+	return job
+}
+
+func (s *Service) refresh(ctx context.Context, core Core, generation *config.Generation, attempts map[string]time.Time, cached, force bool, retry *prepared) *prepared {
+	cfg := generation.Settings
+	result := &prepared{next: time.Now().Add(seconds(cfg.RefreshSeconds))}
+	if err := ctx.Err(); err != nil {
+		result.err = err
+		return result
+	}
 	var dial func(context.Context, string, string) (net.Conn, error)
 	if core != nil {
 		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -282,15 +407,19 @@ func (s *Service) refresh(ctx context.Context, core Core, cfg settings.Settings,
 	}
 	transport := &http.Transport{DialContext: dial, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
-	p, err := subs.NewProviders(s.options.ConfigDir, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
+	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
 	if err != nil {
 		result.err = err
 		return result
 	}
-	if cached {
-		pending = p.Snapshots
-	} else {
-		pending, err = fetchSnapshots(ctx, p, attempts, core == nil, force, pending)
+	result.providers = p
+	pending := p.Snapshots
+	if !cached {
+		var accumulated map[string]*subs.Snapshot
+		if retry != nil && retry.providers != nil && reflect.DeepEqual(retry.providers.Config, p.Config) {
+			accumulated = retry.snapshots
+		}
+		pending, err = fetchSnapshots(ctx, p, attempts, core == nil, force, accumulated)
 	}
 	result.snapshots = pending
 	result.next = p.NextRefresh(attempts)
@@ -299,7 +428,7 @@ func (s *Service) refresh(ctx context.Context, core Core, cfg settings.Settings,
 		result.snapshots = nil
 	}
 	if err == nil {
-		prepared, prepareErr := prepare(ctx, s.options.ConfigDir, cfg, p, pending, s.options.Diagnostics)
+		prepared, prepareErr := prepare(ctx, generation, p, pending, s.options.Diagnostics)
 		if prepareErr == nil {
 			prepared.next = result.next
 			return prepared
@@ -341,15 +470,16 @@ func (p *prepared) commit(attempts map[string]time.Time) error {
 	return nil
 }
 
-func (s *Service) configure(ctx context.Context, probes *scheduler.Scheduler, core Core, config render.Config, candidates []policy.Candidate, cfg settings.Settings) error {
+func configureProbes(ctx context.Context, probes *scheduler.Scheduler, core Core, active activeRuntime) error {
+	cfg := active.settings
 	var client scheduler.ProbeClient
 	if cfg.ProbesEnabled {
 		skip, evidence, maximum := cfg.ThroughputBytes()
-		c, err := measure.New(measure.Config{URLs: cfg.ProbeURLs, CABundle: cfg.ProbeCABundle, ProbeTimeout: seconds(cfg.ProbeTimeout), ProbeStallTimeout: seconds(cfg.ProbeStallTimeout), ThroughputSeconds: seconds(cfg.ThroughputSeconds), SkipBytes: skip, EvidenceBytes: evidence, MaxBytes: maximum, RateCapMbps: cfg.RateCapMbps, UplinkURLs: cfg.UplinkURLs, DirectTag: engine.UplinkTag}, core.DialContext)
+		c, err := measure.New(measure.Config{URLs: cfg.ProbeURLs, CABundlePEM: active.caPEM, ProbeTimeout: seconds(cfg.ProbeTimeout), ProbeStallTimeout: seconds(cfg.ProbeStallTimeout), ThroughputSeconds: seconds(cfg.ThroughputSeconds), SkipBytes: skip, EvidenceBytes: evidence, MaxBytes: maximum, RateCapMbps: cfg.RateCapMbps, UplinkURLs: cfg.UplinkURLs, DirectTag: engine.UplinkTag}, core.DialContext)
 		if err != nil {
 			return err
 		}
 		client = c
 	}
-	return probes.Configure(ctx, core, client, config, candidates, cfg)
+	return probes.Configure(ctx, core, client, active.config, active.candidates, cfg)
 }

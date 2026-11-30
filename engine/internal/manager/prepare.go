@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
 	"github.com/stek29/spoofskipper/engine/internal/render"
@@ -31,31 +33,40 @@ type prepared struct {
 	err        error
 }
 
-func prepare(ctx context.Context, configDir string, cfg settings.Settings, p *subs.Providers, snapshots map[string]*subs.Snapshot, diagnostics bool) (*prepared, error) {
-	var merged map[string]any
-	var subscriptions any
-	if p.Config.Configured() {
-		outputs := map[string]subs.Output{}
-		for tag, snapshot := range snapshots {
-			outputs[tag] = snapshot.Output
-		}
-		var err error
-		merged, err = subs.Merge(p.Config.Subscriptions, outputs)
-		if err != nil {
-			return nil, err
-		}
-		subscriptions = merged
+// Render builds native config from the generation and the saved provider outputs.
+func Render(ctx context.Context, generation *config.Generation, p *subs.Providers, managed, diagnostics bool) (render.Config, error) {
+	native, _, err := build(ctx, generation, p, p.Snapshots, managed, diagnostics)
+	return native, err
+}
+
+func build(ctx context.Context, generation *config.Generation, p *subs.Providers, snapshots map[string]*subs.Snapshot, managed, diagnostics bool) (render.Config, map[string]any, error) {
+	outputs := make(map[string]subs.Output, len(snapshots))
+	for tag, snapshot := range snapshots {
+		outputs[tag] = snapshot.Output
 	}
-	config, err := render.Render(ctx, render.Input{Template: filepath.Join(configDir, "sing.jsonnet"), Subscriptions: subscriptions, ManagedSelectors: cfg.ManagedSelectors, Diagnostics: diagnostics})
+	merged, err := subs.Merge(p.Config.Subscriptions, outputs)
+	if err != nil {
+		return nil, nil, preparationError("merge provider snapshots", err, diagnostics)
+	}
+	native, err := generation.Build(ctx, merged, managed)
+	return native, merged, err
+}
+
+func prepare(ctx context.Context, generation *config.Generation, p *subs.Providers, snapshots map[string]*subs.Snapshot, diagnostics bool) (*prepared, error) {
+	if p.Config.Configured() && len(snapshots) == 0 {
+		return nil, errors.New("waiting for provider snapshots")
+	}
+	config, merged, err := build(ctx, generation, p, snapshots, true, diagnostics)
 	if err != nil {
 		return nil, err
 	}
+	cfg := generation.Settings
 	if err := runtimeConfig(config); err != nil {
-		return nil, err
+		return nil, preparationError("prepare managed core", err, diagnostics)
 	}
 	candidates, members, err := candidateGraph(config, p, snapshots, cfg)
 	if err != nil {
-		return nil, err
+		return nil, preparationError("prepare selector policy", err, diagnostics)
 	}
 	raw, err := json.Marshal(config)
 	if err != nil {
@@ -63,6 +74,34 @@ func prepare(ctx context.Context, configDir string, cfg settings.Settings, p *su
 	}
 	hot := engine.HotConfig{Config: config, ManagedSelectors: cfg.ManagedSelectors, SubscriptionTags: subscriptionOrigins(config, merged)}
 	return &prepared{raw: raw, config: config, candidates: candidates, members: members, hot: hot, providers: p, snapshots: snapshots}, nil
+}
+
+// CheckConfig compiles and checks the same managed core as the service.
+func CheckConfig(ctx context.Context, generation *config.Generation, p *subs.Providers, configDir string, diagnostics bool) error {
+	base, err := filepath.Abs(configDir)
+	if err != nil {
+		return preparationError("resolve config directory", err, diagnostics)
+	}
+	next, err := prepare(ctx, generation, p, p.Snapshots, diagnostics)
+	if err != nil {
+		return err
+	}
+	factory := coreFactory{engine.RuntimeContext(engine.WithBasePath(ctx, base), diagnostics)}
+	checkErr := factory.Check(ctx, next.raw)
+	if err := generation.Verify(); err != nil {
+		return err
+	}
+	if checkErr != nil {
+		return preparationError("check", checkErr, diagnostics)
+	}
+	return nil
+}
+
+func preparationError(stage string, err error, diagnostics bool) error {
+	if diagnostics {
+		return fmt.Errorf("%s: %w", stage, err)
+	}
+	return errors.New(stage + " failed (diagnostics suppressed to protect secrets; rerun with -diagnostics)")
 }
 
 func subscriptionOrigins(config render.Config, merged map[string]any) map[string]bool {

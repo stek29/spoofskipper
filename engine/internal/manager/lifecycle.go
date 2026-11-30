@@ -107,6 +107,13 @@ func (l *Lifecycle) Apply(ctx context.Context, raw []byte, managed []string, mem
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return l.applyChecked(ctx, raw, managed, members)
+}
+
+func (l *Lifecycle) applyChecked(ctx context.Context, raw []byte, managed []string, members map[string][]string) error {
+	if bytes.Equal(raw, l.Current) && l.Core != nil {
+		return nil
+	}
 	if err := l.closeRetired(); err != nil {
 		return err
 	}

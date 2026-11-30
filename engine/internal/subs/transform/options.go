@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,27 @@ type Options struct {
 	GroupFallback string
 
 	ExcludeTransportTypes []string
+}
+
+// ValidateTemplates checks the pattern-independent template syntax and that
+// placeholders name available fields or captures.
+func (o Options) ValidateTemplates() error {
+	context := map[string]string{"prefix": "", "type": "", "name": ""}
+	if o.NameRegex != nil {
+		for i, name := range o.NameRegex.SubexpNames() {
+			context[strconv.Itoa(i)] = ""
+			if name != "" {
+				context[name] = ""
+			}
+		}
+	}
+	if _, err := renderTemplate(o.TagTemplate, context, ""); err != nil {
+		return fmt.Errorf("invalid tag_template: %w", err)
+	}
+	if _, err := renderTemplate(o.GroupTemplate, context, ""); err != nil {
+		return fmt.Errorf("invalid group_template: %w", err)
+	}
+	return nil
 }
 
 // ReadHeaders validates private per-subscription headers and lowercases the

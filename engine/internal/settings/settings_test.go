@@ -3,12 +3,13 @@
 package settings
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
-func TestLoadMissing(t *testing.T) {
-	s, err := Load(t.TempDir())
+func TestDefaults(t *testing.T) {
+	s, err := ParseConfig(nil)
 	if err != nil || s.ProbesEnabled || len(s.ManagedSelectors) > 0 {
 		t.Fatalf("unexpected defaults: %v", err)
 	}
@@ -16,7 +17,7 @@ func TestLoadMissing(t *testing.T) {
 
 func TestParseSettings(t *testing.T) {
 	raw := `{"probes_enabled":true,"managed_selectors":["choice"],"selector_priorities":{"choice":[["a","b"],["local"]]},"selector_provider_weights":{"choice":{"a":1.4}},"provider_shortlist_sizes":{"a":0},"provider_rotation_seconds":{"a":100.5},"dashboard_listen":"[::]:9091"}`
-	s, err := Parse([]byte(raw))
+	s, err := parseFixture(t, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,14 +38,22 @@ func TestInvalidSettingsRevokeOwnership(t *testing.T) {
 		"invalid dashboard":       `{"dashboard_listen":"example.test:9090"}`,
 		"invalid TLS URL":         `{"probes_enabled":true,"probe_urls":["http://example.test/fixture-secret"]}`,
 		"invalid HTTPS user":      `{"probes_enabled":true,"probe_urls":["https://fixture-secret@example.test/"]}`,
-		"invalid CA":              `{"probes_enabled":true,"probe_ca_bundle":"fixture-secret.pem"}`,
 		"invalid budget":          `{"throughput_evidence_mib":40}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, err := Parse([]byte(raw))
+			s, err := parseFixture(t, raw)
 			if err == nil || len(s.ManagedSelectors) != 0 || s.ProbesEnabled || strings.Contains(err.Error(), "fixture-secret") {
 				t.Fatal("invalid settings retained ownership or exposed private values")
 			}
 		})
 	}
+}
+
+func parseFixture(t *testing.T, data string) (Settings, error) {
+	t.Helper()
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &values); err != nil {
+		t.Fatal(err)
+	}
+	return ParseConfig(values)
 }

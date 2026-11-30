@@ -24,10 +24,9 @@ func cmdServe(args []string) error {
 	var options manager.Options
 	f := flag.NewFlagSet("serve", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	f.StringVar(&options.ConfigDir, "config-dir", "/config", "configuration directory")
+	bindConfigFlags(f, &options.ConfigDir, &options.Config, &options.Diagnostics)
 	f.StringVar(&options.StateDir, "state-dir", "/data", "private runtime state directory")
 	f.StringVar(&options.Socket, "socket", "", "control socket (default <state-dir>/manager.sock)")
-	f.BoolVar(&options.Diagnostics, "diagnostics", false, "allow private diagnostic output")
 	if err := f.Parse(args); err != nil {
 		return errors.New("invalid serve flags")
 	}

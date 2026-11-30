@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,33 +19,32 @@ import (
 )
 
 func TestRenderShippedTemplateFromSnapshots(t *testing.T) {
-	template, err := os.ReadFile("../../../config/sing/sing.jsonnet")
+	template, err := os.ReadFile("../../../config/sing/spoofskipper.jsonnet")
 	if err != nil {
 		t.Fatal(err)
 	}
 	configDir, stateDir := t.TempDir(), t.TempDir()
 	writeFiles(t, configDir, map[string]string{
-		"sing.jsonnet": string(template),
-		"config.jsonnet": `local imported = std.parseJson(importstr 'local-subs.json');
-local injected = std.extVar('subscription_outbounds');
-assert imported == injected : 'subscription inputs disagree';
-{
-  tun_outbound: 'main',
-  outbounds: [
-    {type: 'selector', tag: 'main', outbounds: ['best', 'first'], default: 'best'},
-    {type: 'urltest', tag: 'best', outbounds: imported.groups.regional},
-  ] + injected.outbounds,
-  extra_rule_sets: [{type: 'local', tag: 'fixture', format: 'source', path: 'local-rules.json'}],
-  proxy_rule_sets: ['fixture'],
-  extra_route_rules: [{inbound: 'tun', rule_set: 'fixture', outbound: 'best'}],
+		"spoofskipper.jsonnet": string(template),
+		"local-spoofskipper.jsonnet": `{
+  providers: {subscriptions: [
+    {prefix:'a',url:'https://provider.test/a'},
+    {prefix:'missing',url:'https://provider.test/missing'},
+    {prefix:'b',url:'https://provider.test/b'},
+  ]},
+  probes: {enabled:true},
+  selection: {managed_selectors:['main']},
+  overrides(subscriptions):: {
+    tun_outbound: 'main',
+    outbounds: [
+      {type: 'selector', tag: 'main', outbounds: ['best', 'first'], default: 'best'},
+      {type: 'urltest', tag: 'best', outbounds: subscriptions.groups.regional},
+    ] + subscriptions.outbounds,
+    extra_rule_sets: [{type: 'local', tag: 'fixture', format: 'source', path: 'local-rules.json'}],
+    proxy_rule_sets: ['fixture'],
+    extra_route_rules: [{inbound: 'tun', rule_set: 'fixture', outbound: 'best'}],
+  },
 }`,
-		"local-manager.json": `{"probes_enabled":true,"managed_selectors":["main"]}`,
-		"local-subs.json":    `{"outbounds":[],"groups":{}}`,
-		"local-subs-config.json": `{"subscriptions":[
-  {"prefix":"a","url":"https://provider.test/a"},
-  {"prefix":"missing","url":"https://provider.test/missing"},
-  {"prefix":"b","url":"https://provider.test/b"}
-]}`,
 	})
 	providers := filepath.Join(stateDir, "providers")
 	if err := os.Mkdir(providers, 0o700); err != nil {
@@ -118,20 +120,20 @@ assert imported == injected : 'subscription inputs disagree';
 func TestSubsParseAppliesProviderTransforms(t *testing.T) {
 	configDir := t.TempDir()
 	writeFiles(t, configDir, map[string]string{
-		"local-subs-config.json": `{
+		"candidate.jsonnet": `{schema_version: 1, sing_box(subscriptions):: {}, providers: {
   "subscriptions": [{
     "prefix":"fixture", "url":"https://provider.test/subscription",
     "tag_template":"{prefix}_{name}", "group_template":"regional",
     "ignore_regex":"^fixture_ignored$"
   }],
   "outbound_settings": {"global":{"tcp_fast_open":true},"fingerprints":["chrome"]}
-}`,
+}}`,
 	})
 	const links = "vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=tls&sni=proxy.test&fp=firefox#kept\n" +
 		"trojan://synthetic@192.0.2.2:443#ignored\n"
 	body := base64.StdEncoding.EncodeToString([]byte(links))
 	var out bytes.Buffer
-	if err := cmdSubsParse([]string{"-config-dir", configDir, "-prefix", "fixture"}, strings.NewReader(body), &out); err != nil {
+	if err := cmdSubsParse([]string{"-config-dir", configDir, "-config", "candidate.jsonnet", "-prefix", "fixture"}, strings.NewReader(body), &out); err != nil {
 		t.Fatal(err)
 	}
 	var result struct {
@@ -158,5 +160,52 @@ func TestSubsParseAppliesProviderTransforms(t *testing.T) {
 	if got.Tag != tag || got.Type != "vless" || got.Server != "192.0.2.1" || !got.FastOpen ||
 		got.TLS.ServerName != "proxy.test" || got.TLS.UTLS.Fingerprint != "chrome" {
 		t.Errorf("transformed outbound: %+v", got)
+	}
+}
+
+func TestSubsRefreshAndBootstrapUseSelectedConfig(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Fixture") != "synthetic-token" {
+			t.Error("provider header lost")
+		}
+		if r.URL.Path == "/fail" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:12345#fixture")
+	}))
+	defer provider.Close()
+	configDir := t.TempDir()
+	writeFiles(t, configDir, map[string]string{
+		"staged.jsonnet": fmt.Sprintf(`{
+  schema_version:1,
+  providers:{subscriptions:[
+    {prefix:'good',url:%q,headers:{'X-Fixture':'synthetic-token'}},
+    {prefix:'bad',url:%q,headers:{'X-Fixture':'synthetic-token'}},
+  ]},
+  sing_box(subscriptions):: error 'subscription commands must not call the builder',
+}`, provider.URL+"/good", provider.URL+"/fail"),
+	})
+	for _, command := range []string{"bootstrap", "refresh"} {
+		t.Run(command, func(t *testing.T) {
+			stateDir := t.TempDir()
+			err := cmdSubsRefresh(command, []string{"-state-dir", stateDir, "-config-dir", configDir, "-config", "staged.jsonnet"})
+			if (err != nil) != (command == "bootstrap") {
+				t.Fatalf("unexpected %s result: %v", command, err)
+			}
+			good, readErr := subs.ReadSnapshot(stateDir, "good")
+			if readErr != nil || (good != nil) != (command == "refresh") {
+				t.Fatalf("unexpected last-good snapshot after %s: %v", command, readErr)
+			}
+			if bad, readErr := subs.ReadSnapshot(stateDir, "bad"); readErr != nil || bad != nil {
+				t.Fatalf("failed provider produced a snapshot: %v", readErr)
+			}
+			if good != nil {
+				data, readErr := os.ReadFile(subs.SnapshotPath(stateDir, "good"))
+				if readErr != nil || bytes.Contains(data, []byte("synthetic-token")) {
+					t.Fatalf("snapshot contains fetch headers or cannot be read: %v", readErr)
+				}
+			}
+		})
 	}
 }
