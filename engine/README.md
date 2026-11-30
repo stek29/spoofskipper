@@ -60,8 +60,26 @@ sockets can outlive an outbound's cleanup hooks.
 
 Passive traffic counters report recent user traffic against the exact outbound
 definition and resolved path. They omit ambiguous detours and do not count
-manager fetches or direct probes. Idle traffic is not failure evidence. These
-counters are observational; active probes continue to determine policy scores.
+manager fetches or direct probes. A healthy active leaf can defer a routine
+throughput probe once per successful primary measurement for the current leaf
+object and measurement settings. Its currently published leaf must have
+downloaded at least the
+configured skip plus evidence bytes (20 MiB by default, with a 256 KiB floor)
+within the last minute, with a download in the last 10 seconds. Only buckets
+collected entirely in that binding's measurement epoch count.
+Hourly refreshes preserve the original deadline and consumed allowance for
+surviving leaves. Replacing a leaf or changing the bulk probe settings starts
+a new epoch. Each scheduling tick rechecks the evidence. When it
+lapses, the probe becomes eligible immediately. A deferral ends within one
+active throughput interval or at the original score's two-hour expiry,
+whichever comes first.
+
+With the default hourly interval, sustained downloads can defer up to every
+other routine bulk probe. Gates and throttle checks still run, and recovery,
+standby sampling and challenger verification retain their active tests.
+Only active measurements update health, latency and scores. The status JSON
+reports deferrals started in `measurements.throughput_deferrals`, with each
+candidate's count, reason and current deadline. A deferral can end early.
 
 ## Other commands
 

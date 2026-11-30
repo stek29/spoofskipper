@@ -48,7 +48,7 @@ func groupEntry(tag string, members ...any) map[string]any {
 	return map[string]any{"type": "selector", "tag": tag, "outbounds": members}
 }
 
-func start(t *testing.T, core *fakeCore, client *fakeClient, cfg settings.Settings, entries ...map[string]any) (*Scheduler, map[string]policy.Key) {
+func start(t *testing.T, core Core, client *fakeClient, cfg settings.Settings, entries ...map[string]any) (*Scheduler, map[string]policy.Key) {
 	t.Helper()
 	var outbounds []any
 	var candidates []policy.Candidate

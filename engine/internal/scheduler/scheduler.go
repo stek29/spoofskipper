@@ -27,7 +27,16 @@ type Core interface {
 	Select(string, string) error
 }
 
+type downloadSource interface {
+	DownloadGeneration(key policy.Key, path string) uint64
+	HasRecentDownload(key policy.Key, path string, generation uint64, since time.Time, minimum uint64) bool
+}
+
 type Scheduler struct {
+	downloads        downloadSource
+	passive          map[policy.Key]*throughputDeferral
+	deferralsStarted uint64
+
 	log         func(string, map[string]any)
 	store       *policy.Store
 	core        Core
@@ -80,6 +89,7 @@ func New(statePath string, log func(string, map[string]any)) *Scheduler {
 		log: log, store: store, rotation: store.Rotation(),
 		policies: map[string]*policy.Policy{}, reasons: map[string]string{},
 		jobs: map[policy.Key]job{}, held: map[policy.Key]measure.Result{},
+		passive: make(map[policy.Key]*throughputDeferral),
 	}
 }
 
@@ -90,6 +100,7 @@ func (s *Scheduler) Configure(ctx context.Context, core Core, client ProbeClient
 		if client != nil {
 			client.Close()
 		}
+		clear(s.passive)
 		s.cfg, s.managed = cfg, nil
 		s.policies, s.reasons = map[string]*policy.Policy{}, map[string]string{}
 		return nil
@@ -98,6 +109,7 @@ func (s *Scheduler) Configure(ctx context.Context, core Core, client ProbeClient
 		if client != nil {
 			client.Close()
 		}
+		clear(s.passive)
 		s.cfg = settings.Settings{}
 		s.managed = nil
 		return err
@@ -155,7 +167,16 @@ func (s *Scheduler) configure(ctx context.Context, core Core, client ProbeClient
 			delete(s.reasons, selector)
 		}
 	}
+	if !sameThroughputSettings(s.cfg, cfg) {
+		clear(s.passive)
+	}
+	for key := range s.passive {
+		if _, exists := entries[key]; !exists {
+			delete(s.passive, key)
+		}
+	}
 	s.ctx, s.core, s.client, s.cfg = ctx, core, client, cfg
+	s.downloads, _ = core.(downloadSource)
 	s.graph, s.definitions = graph, definitions
 	s.candidates, s.samples, s.paths = entries, samples, paths
 	s.order = slices.SortedFunc(maps.Keys(entries), compareKeys)
@@ -179,6 +200,7 @@ func (s *Scheduler) Restrict(cfg settings.Settings) {
 	s.managed = allowed
 	if !cfg.ProbesEnabled {
 		s.Invalidate()
+		clear(s.passive)
 		s.cfg.ProbesEnabled = false
 	}
 }
@@ -189,7 +211,7 @@ func (s *Scheduler) Invalidate() {
 		s.checkpoint(time.Now(), true)
 	}
 	s.drain(true)
-	s.core, s.client, s.ctx = nil, nil, nil
+	s.core, s.client, s.ctx, s.downloads = nil, nil, nil, nil
 }
 
 func (s *Scheduler) drain(closeClient bool) {
@@ -235,6 +257,7 @@ func (s *Scheduler) Close() {
 		s.collect(time.Now())
 	}
 	s.Invalidate()
+	clear(s.passive)
 }
 
 func (s *Scheduler) Tick(now time.Time) {
@@ -247,6 +270,10 @@ func (s *Scheduler) Tick(now time.Time) {
 	if !s.uplinkDown {
 		requested := s.applyPolicy(now)
 		s.schedule(now, requested)
+	} else {
+		for _, d := range s.passive {
+			d.stop("uplink_down")
+		}
 	}
 	s.checkpoint(now, false)
 }

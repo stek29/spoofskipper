@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/policy"
 	"github.com/stek29/spoofskipper/engine/internal/render"
@@ -33,6 +34,7 @@ func (s *Scheduler) inspect() {
 	}
 	s.active = active
 	identities := make(map[string]*policy.PathIdentity, len(s.graph.Entries))
+	now := time.Now()
 	restored := 0
 	for _, key := range s.order {
 		path := ""
@@ -47,8 +49,20 @@ func (s *Scheduler) inspect() {
 				s.jobs[key] = j
 			}
 			delete(s.held, key)
+			delete(s.passive, key)
 			s.samples[key] = policy.NewSample()
 			s.paths[key] = path
+		}
+		if s.downloads != nil && path != "" {
+			generation := s.downloads.DownloadGeneration(key, path)
+			d := s.passive[key]
+			if generation == 0 {
+				delete(s.passive, key)
+			} else if d == nil || d.generation != generation {
+				s.passive[key] = &throughputDeferral{generation: generation, since: now}
+			}
+		} else {
+			delete(s.passive, key)
 		}
 		if sample := s.store.Restore(key, path); sample != nil {
 			s.samples[key] = sample
