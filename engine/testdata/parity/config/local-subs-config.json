@@ -1,5 +1,0 @@
-{"subscriptions": [
-  {"prefix": "pa", "url": "https://invalid.test/pa", "tag_template": "{prefix}_{name}"},
-  {"prefix": "pb", "url": "https://invalid.test/pb", "tag_template": "{prefix}_{name}"},
-  {"prefix": "pc", "url": "https://invalid.test/pc", "tag_template": "{prefix}_{name}"}
-]}

@@ -126,7 +126,7 @@ local default_config = {
     rdrc_timeout: '1h',
   },
 
-  // no external clash api by default; the manager adds a loopback one
+  // no external Clash API by default
   clash_api: {},
 };
 
