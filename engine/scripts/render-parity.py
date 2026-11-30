@@ -14,6 +14,7 @@ credentials.
   render-parity.py --go-binary ... --fixture engine/testdata/parity
 """
 import argparse
+import copy
 import hashlib
 import json
 import shutil
@@ -30,6 +31,7 @@ from spoofskipper_manager.settings import Settings, load_settings  # noqa: E402
 from spoofskipper_manager.subscriptions import Providers  # noqa: E402
 
 SENTINEL = 'render-parity-sentinel'
+MISSING = object()
 
 
 def python_render(config_dir, state_dir):
@@ -39,16 +41,33 @@ def python_render(config_dir, state_dir):
         settings = Settings()  # the manager's settings_invalid fallback
     providers = Providers(config_dir, state_dir, settings, lambda *a, **k: None)
     snapshots = dict(providers.snapshots)
-    with tempfile.TemporaryDirectory() as scratch:
-        config = compiler.render(Path(config_dir) / 'sing.jsonnet', providers.merged(snapshots), scratch,
-                                 settings.with_changes(probes_enabled=False),
-                                 providers.candidates(snapshots), SENTINEL)
+    # Record the template's own experimental section before ensure_clash_api
+    # injects the loopback API, and restore it afterwards: the injection may
+    # replace an empty controller or keep a template secret, so popping the
+    # injected keys would not give back what the template rendered.
+    before = []
+    inject = compiler.ensure_clash_api
+
+    def record(config, port, secret):
+        before.append(copy.deepcopy(config.get('experimental', MISSING)))
+        inject(config, port, secret)
+
+    compiler.ensure_clash_api = record
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            config = compiler.render(Path(config_dir) / 'sing.jsonnet', providers.merged(snapshots), scratch,
+                                     settings.with_changes(probes_enabled=False),
+                                     providers.candidates(snapshots), SENTINEL)
+    finally:
+        compiler.ensure_clash_api = inject
     config['outbounds'] = [o for o in config['outbounds']
                            if not o['tag'].startswith(compiler.REVISION_PREFIX)]
-    api = config.get('experimental', {}).get('clash_api', {})
-    if api.get('secret') == SENTINEL:
-        api.pop('secret')
-        api.pop('external_controller')
+    if len(before) != 1:
+        sys.exit('python render did not call ensure_clash_api exactly once')
+    if before[0] is MISSING:
+        config.pop('experimental', None)
+    else:
+        config['experimental'] = before[0]
     return config
 
 

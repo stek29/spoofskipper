@@ -68,7 +68,15 @@ func parseRenderFlags(name string, args []string) (renderFlags, error) {
 	flags.StringVar(&f.configDir, "config-dir", "/config", "private configuration directory (sing.jsonnet, local-*.json)")
 	flags.StringVar(&f.stateDir, "state-dir", "/data", "state directory with providers/ snapshots")
 	flags.BoolVar(&f.diagnostics, "diagnostics", false, "show Jsonnet errors verbatim (may print secrets)")
-	return f, flags.Parse(args)
+	if err := flags.Parse(args); err != nil {
+		return f, err
+	}
+	// Parse stops at the first positional argument; anything after it,
+	// including flags, would be ignored silently.
+	if flags.NArg() > 0 {
+		return f, fmt.Errorf("%s: unexpected argument %q (flags only)", name, flags.Arg(0))
+	}
+	return f, nil
 }
 
 // renderConfig renders like the Python manager does from saved snapshots.
@@ -95,22 +103,58 @@ func renderConfig(f renderFlags) (render.Config, error) {
 	})
 }
 
-// managedSelectors reads managed_selectors; like the Python manager, invalid
-// settings mean no ownership rather than a failed render.
+// managedSelectors reads managed_selectors. Like the Python manager's
+// load_settings, invalid ownership settings mean no ownership rather than a
+// failed render: native selectors then keep their members and defaults.
+//
+// Only the fields that decide ownership are validated here; the rest of
+// load_settings (probe budgets, URLs, weights) is ported with the manager in
+// phase 2, and an error there will then also drop ownership.
 func managedSelectors(configDir string) []string {
 	data, err := os.ReadFile(filepath.Join(configDir, "local-manager.json"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	var settings struct {
-		ProbesEnabled    bool     `json:"probes_enabled"`
-		ManagedSelectors []string `json:"managed_selectors"`
-	}
-	if json.Unmarshal(data, &settings) != nil || (len(settings.ManagedSelectors) > 0 && !settings.ProbesEnabled) {
+	managed, ok := ownership(data)
+	if err != nil || !ok {
 		fmt.Fprintln(os.Stderr, `{"event":"settings_invalid","managed_selectors":[]}`)
 		return nil
 	}
-	return settings.ManagedSelectors
+	return managed
+}
+
+// ownership mirrors the managed_selectors checks of Python's load_settings:
+// an object; probes_enabled a bool; managed_selectors a list of distinct
+// non-empty strings, which requires probes_enabled.
+func ownership(data []byte) ([]string, bool) {
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(data, &settings) != nil || settings == nil {
+		return nil, false
+	}
+	probes := false
+	if raw, ok := settings["probes_enabled"]; ok && json.Unmarshal(raw, &probes) != nil {
+		return nil, false
+	}
+	var entries []any
+	if raw, ok := settings["managed_selectors"]; ok {
+		if json.Unmarshal(raw, &entries) != nil || entries == nil {
+			return nil, false
+		}
+	}
+	managed := make([]string, 0, len(entries))
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		name, ok := entry.(string)
+		if !ok || name == "" || seen[name] {
+			return nil, false
+		}
+		seen[name] = true
+		managed = append(managed, name)
+	}
+	if len(managed) > 0 && !probes {
+		return nil, false
+	}
+	return managed, true
 }
 
 func cmdRender(args []string, out io.Writer) error {
@@ -128,7 +172,7 @@ func cmdRender(args []string, out io.Writer) error {
 	return encoder.Encode(config)
 }
 
-func parsed(f renderFlags) (context.Context, []byte, error) {
+func parsed(parent context.Context, f renderFlags) (context.Context, []byte, error) {
 	config, err := renderConfig(f)
 	if err != nil {
 		return nil, nil, err
@@ -137,7 +181,19 @@ func parsed(f renderFlags) (context.Context, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return engine.BaseContext(context.Background()), raw, nil
+	ctx, err := coreContext(parent, f.configDir)
+	return ctx, raw, err
+}
+
+// coreContext resolves the core's relative paths (local rule-sets, cache
+// file, Clash UI) against the config directory, like `sing-box -D`, instead
+// of the caller's working directory.
+func coreContext(parent context.Context, configDir string) (context.Context, error) {
+	base, err := filepath.Abs(configDir)
+	if err != nil {
+		return nil, err
+	}
+	return engine.BaseContext(engine.WithBasePath(parent, base)), nil
 }
 
 func cmdCheck(args []string) error {
@@ -145,7 +201,7 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, raw, err := parsed(f)
+	ctx, raw, err := parsed(context.Background(), f)
 	if err != nil {
 		return err
 	}
@@ -165,7 +221,11 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, raw, err := parsed(f)
+	// Catch termination before starting, so a signal during startup cancels
+	// it and unwinds what already started instead of killing the process.
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	ctx, raw, err := parsed(stop, f)
 	if err != nil {
 		return err
 	}
@@ -175,11 +235,12 @@ func cmdRun(args []string) error {
 	}
 	instance, err := engine.Start(ctx, options)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return errors.New("interrupted during start")
+		}
 		return checkError("start", err, f.diagnostics)
 	}
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	<-signals
+	<-stop.Done()
 	return instance.Close()
 }
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime/debug"
 	"sync"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
+	"github.com/sagernet/sing/service/filemanager"
 )
 
 // Version is the embedded sing-box module version, for status output.
@@ -41,6 +43,12 @@ func Version() string {
 // needs, as cmd/sing-box sets them up.
 func BaseContext(parent context.Context) context.Context {
 	return include.Context(service.ContextWith(parent, deprecated.NewStderrManager(log.StdLogger())))
+}
+
+// WithBasePath makes the core resolve relative file paths (local rule-sets,
+// cache file, Clash UI) against dir instead of the working directory.
+func WithBasePath(parent context.Context, dir string) context.Context {
+	return filemanager.WithDefault(parent, dir, "", os.Getuid(), os.Getgid())
 }
 
 // Parse decodes a rendered configuration into sing-box options. Errors are
@@ -72,6 +80,8 @@ type Instance struct {
 }
 
 // Start builds and starts an instance. A failed start leaves nothing running.
+// If parent is cancelled while starting (a termination signal), the
+// partially started instance is closed and the error wraps context.Canceled.
 func Start(parent context.Context, options option.Options) (*Instance, error) {
 	ctx, cancel := context.WithCancel(service.ExtendContext(parent))
 	instance, err := box.New(box.Options{Context: ctx, Options: options})
@@ -79,7 +89,14 @@ func Start(parent context.Context, options option.Options) (*Instance, error) {
 		cancel()
 		return nil, fmt.Errorf("create: %w", err)
 	}
-	if err := instance.Start(); err != nil {
+	err = parent.Err()
+	if err == nil {
+		err = instance.Start()
+	}
+	if err == nil {
+		err = parent.Err()
+	}
+	if err != nil {
 		closeErr := instance.Close()
 		cancel()
 		return nil, errors.Join(fmt.Errorf("start: %w", err), closeErr)

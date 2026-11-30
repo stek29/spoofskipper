@@ -4,6 +4,7 @@ package render
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -44,6 +45,8 @@ func TestValidateRejects(t *testing.T) {
 		"empty group":    `[{"tag": "x", "type": "selector", "outbounds": []}]`,
 		"detour cycle":   `[{"tag": "x", "type": "direct", "detour": "y"}, {"tag": "y", "type": "direct", "detour": "x"}]`,
 		"duplicate tag":  `[{"tag": "x", "type": "direct"}, {"tag": "x", "type": "direct"}]`,
+		"missing tag":    `[{"type": "direct"}]`,
+		"numeric tag":    `[{"tag": 1, "type": "direct"}]`,
 		"bad default":    `[{"tag": "a", "type": "direct"}, {"tag": "b", "type": "direct"}, {"tag": "x", "type": "selector", "outbounds": ["a"], "default": "b"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -100,6 +103,11 @@ func TestFlattenRejects(t *testing.T) {
 	main["outbounds"] = append(main["outbounds"].([]any), "direct")
 	if err := FlattenManagedSelectors(withDirect, []string{"proxy_main"}); err == nil {
 		t.Error("direct member: expected an error")
+	}
+	untagged := decode(t, handoff)
+	untagged["outbounds"] = append(untagged["outbounds"].([]any), map[string]any{"type": "vless"})
+	if err := FlattenManagedSelectors(untagged, []string{"proxy_main"}); err == nil {
+		t.Error("untagged proxy: expected an error")
 	}
 	cyclic := decode(t, handoff)
 	best := outbound(cyclic, "p_best")
@@ -163,4 +171,42 @@ func TestEvaluateHidesDiagnostics(t *testing.T) {
 	if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err == nil || err == ErrRenderFailed {
 		t.Fatalf("diagnostics: got %v", err)
 	}
+}
+
+// std.trace writes to stderr from inside the VM; without diagnostics it must
+// not reach the process's stderr even when evaluation succeeds.
+func TestEvaluateHidesTraces(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"sing.jsonnet": `std.trace('hunter2', {outbounds: []})`})
+	stderr := captureStderr(t, func() {
+		if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet")}); err != nil {
+			t.Error(err)
+		}
+	})
+	if stderr != "" {
+		t.Fatalf("trace leaked: %q", stderr)
+	}
+	stderr = captureStderr(t, func() {
+		if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err != nil {
+			t.Error(err)
+		}
+	})
+	if stderr == "" {
+		t.Fatal("diagnostics: trace not shown")
+	}
+}
+
+func captureStderr(t *testing.T, run func()) string {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = writer
+	defer func() { os.Stderr = saved }()
+	run()
+	writer.Close()
+	data, _ := io.ReadAll(reader)
+	return string(data)
 }

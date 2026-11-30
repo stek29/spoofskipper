@@ -19,11 +19,15 @@ type Graph struct {
 	order   []string
 }
 
-// NewGraph indexes outbounds and endpoints, rejecting duplicate tags.
+// NewGraph indexes outbounds and endpoints, rejecting missing and duplicate
+// tags.
 func NewGraph(config Config) (*Graph, error) {
 	g := &Graph{Entries: map[string]map[string]any{}}
 	for _, entry := range append(objects(config["outbounds"]), objects(config["endpoints"])...) {
 		tag, _ := entry["tag"].(string)
+		if tag == "" {
+			return nil, errors.New("outbound/endpoint without a string tag")
+		}
 		if _, dup := g.Entries[tag]; dup {
 			return nil, errors.New("duplicate outbound/endpoint tags")
 		}
@@ -130,8 +134,8 @@ func ProxyTags(config Config) map[string]bool {
 	tags := map[string]bool{}
 	for _, entry := range append(objects(config["outbounds"]), objects(config["endpoints"])...) {
 		kind, _ := entry["type"].(string)
-		if !slices.Contains(nonProxyTypes, kind) {
-			tags[entry["tag"].(string)] = true
+		if tag, _ := entry["tag"].(string); tag != "" && !slices.Contains(nonProxyTypes, kind) {
+			tags[tag] = true
 		}
 	}
 	return tags

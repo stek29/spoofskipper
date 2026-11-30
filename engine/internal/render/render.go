@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -46,7 +47,8 @@ type Input struct {
 	// ManagedSelectors are flattened to their proxy leaves.
 	ManagedSelectors []string
 	// Diagnostics returns Jsonnet's own error text instead of
-	// ErrRenderFailed. Only for interactive debugging: it may contain secrets.
+	// ErrRenderFailed and lets std.trace write to stderr. Only for
+	// interactive debugging: both may contain secrets.
 	Diagnostics bool
 }
 
@@ -86,6 +88,10 @@ func Evaluate(in Input) (Config, error) {
 		}
 	}
 	vm := jsonnet.MakeVM()
+	vm.SetTraceOut(io.Discard)
+	if in.Diagnostics {
+		vm.SetTraceOut(os.Stderr)
+	}
 	vm.Importer(importer)
 	vm.ExtCode(SubscriptionsExtVar, string(extCode))
 	output, err := vm.EvaluateFile(template)

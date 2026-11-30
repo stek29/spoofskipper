@@ -24,8 +24,9 @@ type Spec struct {
 	Prefix string `json:"prefix"`
 }
 
-// ReadSpecs returns the configured subscriptions in order, or nil when the
-// specs file is absent (no providers: the config directory renders as is).
+// ReadSpecs returns the configured subscriptions in order, or nil when there
+// are none: the specs file is absent or lists no subscriptions. Like the
+// Python manager, no providers means the config directory renders as is.
 func ReadSpecs(configDir string) ([]Spec, error) {
 	data, err := os.ReadFile(filepath.Join(configDir, SpecsFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -46,6 +47,9 @@ func ReadSpecs(configDir string) ([]Spec, error) {
 	specs := make([]Spec, 0, len(document.Subscriptions))
 	seen := map[string]bool{}
 	for _, entry := range document.Subscriptions {
+		if entry == nil {
+			return nil, errors.New("subscriptions must be a list of objects")
+		}
 		prefix := "" // the sing-subs default
 		if value, ok := entry["prefix"]; ok {
 			s, ok := value.(string)
@@ -60,7 +64,9 @@ func ReadSpecs(configDir string) ([]Spec, error) {
 		seen[prefix] = true
 		specs = append(specs, Spec{Prefix: prefix})
 	}
-	// An empty list still counts as configured, unlike a missing file.
+	if len(specs) == 0 {
+		return nil, nil
+	}
 	return specs, nil
 }
 

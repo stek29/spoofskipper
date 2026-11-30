@@ -25,11 +25,12 @@ func TestReadSpecs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(specs, []Spec{{""}, {"b"}}) {
 		t.Fatalf("got %v %v", specs, err)
 	}
+	// Python: Providers.configured = bool(subscriptions).
 	write(`{"subscriptions": []}`)
-	if specs, err := ReadSpecs(dir); err != nil || specs == nil || len(specs) != 0 {
-		t.Fatalf("empty list must be configured: %v %v", specs, err)
+	if specs, err := ReadSpecs(dir); err != nil || specs != nil {
+		t.Fatalf("empty list means no providers: %v %v", specs, err)
 	}
-	for _, bad := range []string{`{"subscriptions": [{"prefix": "a"}, {"prefix": "a"}]}`, `{"subscriptions": [{"prefix": 1}]}`, `{}`, `nope`} {
+	for _, bad := range []string{`{"subscriptions": [{"prefix": "a"}, {"prefix": "a"}]}`, `{"subscriptions": [{"prefix": 1}]}`, `{"subscriptions": [null]}`, `{"subscriptions": [{}, 1]}`, `{}`, `nope`} {
 		write(bad)
 		if _, err := ReadSpecs(dir); err == nil {
 			t.Errorf("%s: expected an error", bad)

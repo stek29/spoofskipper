@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -71,5 +72,17 @@ func TestVersion(t *testing.T) {
 	// Test binaries carry module build info too.
 	if v := Version(); v == "" {
 		t.Fatal("empty version")
+	}
+}
+
+func TestStartCancelledClosesInstance(t *testing.T) {
+	parent, cancel := context.WithCancel(BaseContext(context.Background()))
+	options, err := Parse(parent, []byte(`{"log": {"disabled": true}, "outbounds": [{"type": "direct", "tag": "direct"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := Start(parent, options); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
 	}
 }
