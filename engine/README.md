@@ -96,8 +96,9 @@ API. The manager controls the core in process.
 
 ## Container image
 
-The release workflow builds `ghcr.io/stek29/spoofskipper/engine` for Linux
-amd64 and arm64. Its tag uses
+The **Engine image** workflow builds and smoke-tests the container on
+branches and pull requests. It publishes `ghcr.io/stek29/spoofskipper/engine`
+for Linux amd64 and arm64 on `master` after vet and race tests pass. Its tag uses
 `${REVISION_SINGBOX}-${REVISION_ALPINE_IMAGE}-${VERSION_ENGINE}` from the
 repository's `.env`. The image contains the static Go binary and CA
 certificates. It starts `serve` by default, uses the existing `/config` and

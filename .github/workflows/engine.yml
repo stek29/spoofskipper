@@ -5,7 +5,6 @@ on:
       - 'engine/**'
       - 'sing-box/manager/**'
       - 'config/sing/sing.jsonnet'
-      - '.env'
       - '.github/workflows/engine.yml'
   pull_request:
     paths: *paths
@@ -57,27 +56,3 @@ jobs:
           name: spoofskipper-linux
           path: engine/bin/spoofskipper-linux-*
           retention-days: 7
-  container:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Read image inputs
-        id: image
-        shell: bash
-        run: |
-          source .env
-          go_version=$(awk '$1 == "go" {print $2; exit}' engine/go.mod)
-          echo "go_version=${go_version:?Missing Go version}" >> "$GITHUB_OUTPUT"
-          echo "base=${REVISION_ALPINE_IMAGE:?Missing Alpine version}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
-        with:
-          context: ./engine
-          load: true
-          tags: spoofskipper-engine:ci
-          build-args: |
-            GO_VERSION=${{ steps.image.outputs.go_version }}
-            BASE_VER=${{ steps.image.outputs.base }}
-          cache-from: type=gha,scope=engine
-          cache-to: type=gha,scope=engine-ci,mode=max
-      - run: docker run --rm --network none spoofskipper-engine:ci version
