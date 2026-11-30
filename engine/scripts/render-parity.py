@@ -49,7 +49,7 @@ def python_render(config_dir, state_dir):
     inject = compiler.ensure_clash_api
 
     def record(config, port, secret):
-        before.append(copy.deepcopy(config.get('experimental', MISSING)))
+        before.append(copy.deepcopy(config['experimental']) if 'experimental' in config else MISSING)
         inject(config, port, secret)
 
     compiler.ensure_clash_api = record
