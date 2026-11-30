@@ -267,7 +267,8 @@ networks:
 route `fakeip` and `nat64` ranges for corresponding containers on your network (static routes are enough)
 
 ### run
-just normal docker compose
+The `sing-tun` service runs the Go engine with embedded sing-box. Its image tag
+uses `REVISION_SINGBOX`, `REVISION_ALPINE_IMAGE`, and `VERSION_ENGINE` from `.env`.
 
 images are built and published to GHCR from the pinned versions in `.env`.
 Each image uses a tag made from the upstream revision and the local package version:
@@ -298,6 +299,17 @@ or with overrides:
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
 ```
+
+Use the engine's control socket from inside the container. `reload` rereads
+configuration and saved snapshots. `refresh` fetches subscriptions immediately.
+
+```sh
+docker compose exec sing-tun spoofskipper ctl status
+docker compose exec sing-tun spoofskipper ctl reload
+docker compose exec sing-tun spoofskipper ctl refresh
+```
+
+For details, see [the engine README](engine/README.md#manager).
 
 ### finding a strategy
 `blockcheck2` is bundled in the zapret2 image. run it in a one-off container, so the running

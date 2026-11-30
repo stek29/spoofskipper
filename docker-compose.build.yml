@@ -9,12 +9,12 @@ services:
     deploy:
       replicas: 0
 
-  .sing-box:
-    image: ghcr.io/stek29/spoofskipper/sing-box:$REVISION_SINGBOX-$VERSION_SINGBOX
+  .engine:
+    image: ghcr.io/stek29/spoofskipper/engine:$REVISION_SINGBOX-$REVISION_ALPINE_IMAGE-$VERSION_ENGINE
     build:
-      context: ./sing-box
+      context: ./engine
       args:
-        REVISION: $REVISION_SINGBOX
+        BASE_VER: $REVISION_ALPINE_IMAGE
     deploy:
       replicas: 0
 

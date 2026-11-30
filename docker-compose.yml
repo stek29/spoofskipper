@@ -40,7 +40,7 @@ services:
       - ./config:/config:ro
 
   sing-tun:
-    image: ghcr.io/stek29/spoofskipper/sing-box:$REVISION_SINGBOX-$VERSION_SINGBOX
+    image: ghcr.io/stek29/spoofskipper/engine:$REVISION_SINGBOX-$REVISION_ALPINE_IMAGE-$VERSION_ENGINE
     volumes:
       - ./config/sing:/config:ro
       - ./data:/data:rw
