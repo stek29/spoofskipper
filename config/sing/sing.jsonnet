@@ -66,6 +66,8 @@ local default_config = {
 
   // outbound to use for tun traffic
   tun_outbound: 'direct',
+  // destination rule-set routes, expanded by the Go engine
+  capture: [],
   // HTTP client (shared tag or inline options) to use for geosites
   gs_http_client: 'direct',
   // explicit default client for remote rule-set downloads (sing-box 1.14+)
@@ -129,6 +131,10 @@ local default_config = {
 };
 
 local config = default_config + user_config;
+local capture = assert std.isArray(config.capture) : 'capture must be an array'; [
+  { inbound: 'tun', outbound: config.tun_outbound } + entry
+  for entry in config.capture
+];
 
 local geosite_rule_sets = [
   {
@@ -256,4 +262,4 @@ local ipv4_only_rule_sets = std.uniq(std.sort(
     cache_file: config.cache_file,
     clash_api: config.clash_api,
   },
-}
+} + (if std.length(capture) == 0 then {} else { capture: capture })

@@ -30,6 +30,7 @@ commands:
   check    render and build the configuration without starting it
   run      render and run sing-box until SIGINT/SIGTERM (unmanaged)
   subs     refresh | bootstrap | parse: provider snapshots (see subs -h)
+  ruleset  from-cidrs: convert a CIDR list on stdin to a source rule-set
   version  print versions
 `
 
@@ -52,6 +53,8 @@ func main() {
 		err = cmdRun(args)
 	case "subs":
 		err = cmdSubs(args)
+	case "ruleset":
+		err = cmdRuleset(args)
 	case "version":
 		fmt.Println("spoofskipper (sing-box " + engine.Version() + ")")
 	default:

@@ -86,6 +86,9 @@ func Render(ctx context.Context, in Input) (Config, error) {
 	if err := FlattenManagedSelectors(config, in.ManagedSelectors); err != nil {
 		return nil, err
 	}
+	if err := ApplyCapture(config); err != nil {
+		return nil, err
+	}
 	if err := Validate(config); err != nil {
 		return nil, err
 	}
