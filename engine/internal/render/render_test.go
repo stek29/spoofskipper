@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package render
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func decode(t *testing.T, text string) Config {
+	t.Helper()
+	config, err := Decode([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func tags(entry any) []string {
+	var result []string
+	for _, tag := range entry.([]any) {
+		result = append(result, tag.(string))
+	}
+	return result
+}
+
+func outbound(config Config, tag string) map[string]any {
+	for _, entry := range objects(config["outbounds"]) {
+		if entry["tag"] == tag {
+			return entry
+		}
+	}
+	return nil
+}
+
+// Cases from sing-box/manager/tests/unit/test_compiler.py test_graph_validation.
+func TestValidateRejects(t *testing.T) {
+	for name, outbounds := range map[string]string{
+		"self cycle":     `[{"tag": "x", "type": "selector", "outbounds": ["x"]}]`,
+		"missing member": `[{"tag": "x", "type": "selector", "outbounds": ["missing"]}]`,
+		"empty group":    `[{"tag": "x", "type": "selector", "outbounds": []}]`,
+		"detour cycle":   `[{"tag": "x", "type": "direct", "detour": "y"}, {"tag": "y", "type": "direct", "detour": "x"}]`,
+		"duplicate tag":  `[{"tag": "x", "type": "direct"}, {"tag": "x", "type": "direct"}]`,
+		"bad default":    `[{"tag": "a", "type": "direct"}, {"tag": "b", "type": "direct"}, {"tag": "x", "type": "selector", "outbounds": ["a"], "default": "b"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := Validate(decode(t, `{"outbounds": `+outbounds+`}`)); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}
+
+// A config like test_compiler.py's handoff fixture.
+const handoff = `{"outbounds": [
+  {"type": "vless", "tag": "a"},
+  {"type": "vless", "tag": "b"},
+  {"type": "urltest", "tag": "p_best", "outbounds": ["a", "b"]},
+  {"type": "selector", "tag": "proxy_main", "outbounds": ["p_best", "a"], "default": "p_best"},
+  {"type": "selector", "tag": "proxy_deepmind", "outbounds": ["p_best", "a", "b"]},
+  {"type": "direct", "tag": "direct"}
+]}`
+
+func TestFlattenOnlyOwnedSelectors(t *testing.T) {
+	native := decode(t, handoff)
+	config := decode(t, handoff)
+	if err := FlattenManagedSelectors(config, []string{"proxy_main"}); err != nil {
+		t.Fatal(err)
+	}
+	main := outbound(config, "proxy_main")
+	if got := tags(main["outbounds"]); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("proxy_main members %v", got)
+	}
+	if _, ok := main["default"]; ok {
+		t.Fatal("default kept on a managed selector")
+	}
+	if got := tags(outbound(config, "proxy_deepmind")["outbounds"]); !reflect.DeepEqual(got, []string{"p_best", "a", "b"}) {
+		t.Fatalf("native selector changed: %v", got)
+	}
+	unchanged := decode(t, handoff)
+	if err := FlattenManagedSelectors(unchanged, nil); err != nil || !reflect.DeepEqual(unchanged, native) {
+		t.Fatal("no managed selectors must leave the config unchanged")
+	}
+}
+
+func TestFlattenRejects(t *testing.T) {
+	for name, managed := range map[string][]string{
+		"missing":    {"nope"},
+		"not select": {"p_best"},
+	} {
+		if err := FlattenManagedSelectors(decode(t, handoff), managed); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	withDirect := decode(t, handoff)
+	main := outbound(withDirect, "proxy_main")
+	main["outbounds"] = append(main["outbounds"].([]any), "direct")
+	if err := FlattenManagedSelectors(withDirect, []string{"proxy_main"}); err == nil {
+		t.Error("direct member: expected an error")
+	}
+	cyclic := decode(t, handoff)
+	best := outbound(cyclic, "p_best")
+	best["outbounds"] = append(best["outbounds"].([]any), "proxy_main")
+	if err := FlattenManagedSelectors(cyclic, []string{"proxy_main"}); err == nil {
+		t.Error("cycle: expected an error")
+	}
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const template = `local subs = std.parseJson(importstr 'local-subs.json');
+local ext = std.extVar('subscription_outbounds');
+{
+  outbounds: [{type: 'selector', tag: 'all', outbounds: [o.tag for o in subs.outbounds]}] + subs.outbounds,
+  ext_count: std.length(ext.outbounds),
+  big: 12345678901234567890,
+}`
+
+func TestEvaluateServesSubscriptionsFromMemory(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"sing.jsonnet":    template,
+		"local-subs.json": `{"outbounds": [{"type": "direct", "tag": "on-disk"}], "groups": {}}`,
+	})
+	subs := map[string]any{"outbounds": []any{map[string]any{"type": "vless", "tag": "p_🇩🇪 x"}}, "groups": map[string]any{}}
+	config, err := Render(Input{Template: filepath.Join(dir, "sing.jsonnet"), Subscriptions: subs, ManagedSelectors: []string{"all"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tags(outbound(config, "all")["outbounds"]); !reflect.DeepEqual(got, []string{"p_🇩🇪 x"}) {
+		t.Fatalf("overlay not used: %v", got)
+	}
+	if config["ext_count"] != json.Number("1") {
+		t.Fatalf("ext var: %v", config["ext_count"])
+	}
+	// Without providers the directory renders as is and the ext var is empty.
+	config, err = Render(Input{Template: filepath.Join(dir, "sing.jsonnet")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tags(outbound(config, "all")["outbounds"]); !reflect.DeepEqual(got, []string{"on-disk"}) || config["ext_count"] != json.Number("0") {
+		t.Fatalf("on-disk file not used: %v %v", got, config["ext_count"])
+	}
+}
+
+func TestEvaluateHidesDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"sing.jsonnet": `{secret: 'hunter2'} + error 'hunter2'`})
+	_, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet")})
+	if err != ErrRenderFailed {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Evaluate(Input{Template: filepath.Join(dir, "sing.jsonnet"), Diagnostics: true}); err == nil || err == ErrRenderFailed {
+		t.Fatalf("diagnostics: got %v", err)
+	}
+}

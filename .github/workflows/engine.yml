@@ -1,0 +1,57 @@
+name: Engine
+on:
+  push:
+    paths: &paths
+      - 'engine/**'
+      - 'sing-box/manager/**'
+      - 'config/sing/sing.jsonnet'
+      - '.github/workflows/engine.yml'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: make vet
+      - run: make test
+  parity:
+    # The Go render must equal the Python manager's for the same inputs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y jsonnet
+      - run: make -C engine build
+      - run: python3 engine/scripts/render-parity.py --go-binary engine/bin/spoofskipper --fixture engine/testdata/parity
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: make -C engine cross
+      - run: ls -l engine/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spoofskipper-linux
+          path: engine/bin/spoofskipper-linux-*
+          retention-days: 7

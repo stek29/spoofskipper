@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // warpgen provisions one Cloudflare WARP registration and writes a sing-box
 // WireGuard endpoint plus its recovery state.
 package main
@@ -10,7 +12,7 @@ import (
 	"path/filepath"
 
 	"github.com/ViRb3/wgcf/v2/wireguard"
-	"github.com/stek29/spoofskipper/internal/warpgen"
+	"github.com/stek29/spoofskipper/engine/internal/warpgen"
 )
 
 func main() {
