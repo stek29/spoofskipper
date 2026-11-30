@@ -134,6 +134,21 @@ func (s *Scheduler) schedule(now time.Time, requested map[policy.Key]measure.Kin
 		return cmp.Compare(s.samples[a].LatencyOrInf(), s.samples[b].LatencyOrInf())
 	})
 	for _, key := range order {
+		d := s.passive[key]
+		if d != nil && !d.until.IsZero() {
+			switch {
+			case !active[key.Tag]:
+				d.stop("standby")
+			case requested[key] == measure.Throughput || s.samples[key].Confirm != "":
+				d.stop("verification_due")
+			case !now.Before(d.until):
+				d.stop("deadline_reached")
+			default:
+				if reason := s.passiveIneligible(key, now); reason != "" {
+					d.stop(reason)
+				}
+			}
+		}
 		if s.paths[key] == "" {
 			continue
 		}
@@ -148,7 +163,8 @@ func (s *Scheduler) schedule(now time.Time, requested map[policy.Key]measure.Kin
 		if kind == "" {
 			kind = requested[key]
 		}
-		if kind == "" {
+		routine := kind == ""
+		if routine {
 			kind = s.nextTest(sample, now, active[key.Tag], shortlisted[key], rotating[key])
 		}
 		switch kind {
@@ -161,6 +177,9 @@ func (s *Scheduler) schedule(now time.Time, requested map[policy.Key]measure.Kin
 			gates++
 		default:
 			if downloading {
+				continue
+			}
+			if routine && kind == measure.Throughput && active[key.Tag] && s.deferThroughput(key, now) {
 				continue
 			}
 			downloading = true

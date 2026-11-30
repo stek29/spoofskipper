@@ -13,22 +13,26 @@ import (
 )
 
 type Snapshot struct {
-	Enabled    bool              `json:"enabled"`
-	UplinkDown bool              `json:"uplink_down"`
-	Inflight   int               `json:"inflight"`
-	Candidates []CandidateStatus `json:"candidates"`
-	Selectors  []SelectorStatus  `json:"selectors"`
+	ThroughputDeferrals uint64            `json:"throughput_deferrals"`
+	Enabled             bool              `json:"enabled"`
+	UplinkDown          bool              `json:"uplink_down"`
+	Inflight            int               `json:"inflight"`
+	Candidates          []CandidateStatus `json:"candidates"`
+	Selectors           []SelectorStatus  `json:"selectors"`
 }
 
 type CandidateStatus struct {
-	Tag          string                     `json:"tag"`
-	Provider     string                     `json:"provider"`
-	Health       policy.Health              `json:"health"`
-	Score        *float64                   `json:"score,omitempty"`
-	LatencyMS    *float64                   `json:"latency_ms,omitempty"`
-	ThroughputAt *time.Time                 `json:"throughput_at,omitempty"`
-	Last         map[measure.Kind]time.Time `json:"last"`
-	Outcomes     map[measure.Kind]string    `json:"outcomes"`
+	PassiveReason       string                     `json:"passive_reason,omitempty"`
+	DeferredUntil       time.Time                  `json:"throughput_deferred_until,omitzero"`
+	ThroughputDeferrals uint64                     `json:"throughput_deferrals,omitempty"`
+	Tag                 string                     `json:"tag"`
+	Provider            string                     `json:"provider"`
+	Health              policy.Health              `json:"health"`
+	Score               *float64                   `json:"score,omitempty"`
+	LatencyMS           *float64                   `json:"latency_ms,omitempty"`
+	ThroughputAt        *time.Time                 `json:"throughput_at,omitempty"`
+	Last                map[measure.Kind]time.Time `json:"last"`
+	Outcomes            map[measure.Kind]string    `json:"outcomes"`
 }
 
 type SelectorStatus struct {
@@ -40,7 +44,8 @@ type SelectorStatus struct {
 
 func (s *Scheduler) Snapshot(now time.Time) Snapshot {
 	out := Snapshot{
-		Enabled: s.client != nil, UplinkDown: s.client != nil && s.uplinkDown, Inflight: len(s.jobs),
+		ThroughputDeferrals: s.deferralsStarted,
+		Enabled:             s.client != nil, UplinkDown: s.client != nil && s.uplinkDown, Inflight: len(s.jobs),
 		Candidates: []CandidateStatus{}, Selectors: []SelectorStatus{},
 	}
 	if s.uplink != nil {
@@ -51,6 +56,9 @@ func (s *Scheduler) Snapshot(now time.Time) Snapshot {
 		entry := CandidateStatus{
 			Tag: key.Tag, Provider: s.candidates[key].Provider, Health: sample.Health,
 			Last: maps.Clone(sample.Last), Outcomes: maps.Clone(sample.Outcomes),
+		}
+		if d := s.passive[key]; d != nil {
+			entry.PassiveReason, entry.DeferredUntil, entry.ThroughputDeferrals = d.reason, d.until, d.count
 		}
 		if sample.Latency != nil {
 			latency := *sample.Latency

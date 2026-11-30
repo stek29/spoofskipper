@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	box "github.com/sagernet/sing-box"
@@ -34,6 +35,7 @@ type TrafficSample struct {
 	Key             policy.Key    `json:"key"`
 	PathDigest      string        `json:"path_digest"`
 	LastTrafficAt   time.Time     `json:"last_traffic_at"`
+	LastDownloadAt  time.Time     `json:"last_download_at,omitzero"`
 	Window          time.Duration `json:"window"`
 	UploadBytes     uint64        `json:"upload_bytes"`
 	DownloadBytes   uint64        `json:"download_bytes"`
@@ -41,9 +43,12 @@ type TrafficSample struct {
 	DownloadPackets uint64        `json:"download_packets"`
 }
 
+var trafficGeneration atomic.Uint64
+
 type trafficPath struct {
-	key    policy.Key
-	digest string
+	generation uint64
+	key        policy.Key
+	digest     string
 }
 
 type trafficBucket struct {
@@ -53,9 +58,10 @@ type trafficBucket struct {
 }
 
 type trafficWindow struct {
-	lastStep int64
-	lastAt   time.Time
-	buckets  [trafficBucketCount]trafficBucket
+	lastStep       int64
+	lastAt         time.Time
+	lastDownloadAt time.Time
+	buckets        [trafficBucketCount]trafficBucket
 }
 
 // TrafficTracker retains recent observations across core recreations. Its
@@ -65,7 +71,7 @@ type TrafficTracker struct {
 	clock      func() time.Time
 	start      time.Time
 	prunedStep int64
-	paths      map[trafficPath]*trafficWindow
+	paths      map[*trafficPath]*trafficWindow
 }
 
 // Snapshot returns independent copies of the paths with recent traffic.
@@ -78,10 +84,22 @@ func (t *TrafficTracker) Snapshot() []TrafficSample {
 	step := t.step(t.now())
 	t.expire(step)
 	samples := make([]TrafficSample, 0, len(t.paths))
+	// Status aggregates generations. Scheduling reads only the published binding.
+	indices := make(map[trafficPath]int, len(t.paths))
 	for path, window := range t.paths {
-		sample := TrafficSample{
-			Key: path.key, PathDigest: path.digest, LastTrafficAt: window.lastAt,
-			Window: trafficBucketWidth * trafficBucketCount,
+		identity := trafficPath{key: path.key, digest: path.digest}
+		index, exists := indices[identity]
+		if !exists {
+			index = len(samples)
+			indices[identity] = index
+			samples = append(samples, TrafficSample{Key: path.key, PathDigest: path.digest, Window: trafficBucketWidth * trafficBucketCount})
+		}
+		sample := &samples[index]
+		if window.lastAt.After(sample.LastTrafficAt) {
+			sample.LastTrafficAt = window.lastAt
+		}
+		if window.lastDownloadAt.After(sample.LastDownloadAt) {
+			sample.LastDownloadAt = window.lastDownloadAt
 		}
 		for _, bucket := range window.buckets {
 			if bucket.step > step-trafficBucketCount && bucket.step <= step {
@@ -91,7 +109,6 @@ func (t *TrafficTracker) Snapshot() []TrafficSample {
 				sample.DownloadPackets += bucket.packets[1]
 			}
 		}
-		samples = append(samples, sample)
 	}
 	t.mu.Unlock()
 	slices.SortFunc(samples, func(a, b TrafficSample) int {
@@ -100,7 +117,7 @@ func (t *TrafficTracker) Snapshot() []TrafficSample {
 	return samples
 }
 
-func (t *TrafficTracker) record(path trafficPath, direction int, n int64, packet bool) {
+func (t *TrafficTracker) record(path *trafficPath, direction int, n int64, packet bool) {
 	if n <= 0 {
 		return
 	}
@@ -109,7 +126,7 @@ func (t *TrafficTracker) record(path trafficPath, direction int, n int64, packet
 	now := t.now()
 	if t.paths == nil {
 		t.start = now
-		t.paths = make(map[trafficPath]*trafficWindow)
+		t.paths = make(map[*trafficPath]*trafficWindow)
 	}
 	step := t.step(now)
 	window := t.paths[path]
@@ -133,6 +150,73 @@ func (t *TrafficTracker) record(path trafficPath, direction int, n int64, packet
 	}
 	window.lastStep = step
 	window.lastAt = now
+	if direction == trafficDownload {
+		window.lastDownloadAt = now
+	}
+}
+
+// DownloadGeneration identifies the published leaf object across scheduler refreshes.
+// Zero means that passive evidence cannot be attributed to this path.
+func (i *Instance) DownloadGeneration(key policy.Key, digest string) uint64 {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	if path := i.publishedTrafficPath(key, digest); path != nil {
+		return path.generation
+	}
+	return 0
+}
+
+// HasRecentDownload requires the same published binding that supplied the score epoch.
+func (i *Instance) HasRecentDownload(key policy.Key, digest string, generation uint64, since time.Time, minimum uint64) bool {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	path := i.publishedTrafficPath(key, digest)
+	return path != nil && path.generation == generation && i.traffic.tracker.hasRecentDownload(path, since, minimum)
+}
+
+// The caller holds the instance read lock.
+func (i *Instance) publishedTrafficPath(key policy.Key, digest string) *trafficPath {
+	if i.ctx.Err() != nil {
+		return nil
+	}
+	leaf, ok := i.box.Outbound().Outbound(key.Tag)
+	if !ok || !trafficObject(leaf) {
+		return nil
+	}
+	i.traffic.mu.RLock()
+	path := i.traffic.paths[leaf]
+	i.traffic.mu.RUnlock()
+	if path == nil || path.key != key || path.digest != digest {
+		return nil
+	}
+	return path
+}
+
+func (t *TrafficTracker) hasRecentDownload(path *trafficPath, since time.Time, minimum uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	window := t.paths[path]
+	if window == nil || minimum == 0 || window.lastDownloadAt.IsZero() {
+		return false
+	}
+	now := t.now()
+	age := now.Sub(window.lastDownloadAt)
+	if age < 0 || age > trafficBucketWidth {
+		return false
+	}
+	step := t.step(now)
+	var bytes uint64
+	for _, bucket := range window.buckets {
+		if bucket.step <= step-trafficBucketCount || bucket.step > step || bucket.bytes[trafficDownload] == 0 {
+			continue
+		}
+		// Exclude the whole bucket if any of its bytes could predate activation.
+		start := t.start.Add(time.Duration(bucket.step-1) * trafficBucketWidth)
+		if !start.Before(since) {
+			bytes += bucket.bytes[trafficDownload]
+		}
+	}
+	return bytes >= minimum
 }
 
 func (t *TrafficTracker) now() time.Time {
@@ -163,7 +247,7 @@ func (t *TrafficTracker) expire(step int64) {
 type trafficHooks struct {
 	tracker *TrafficTracker
 	mu      sync.RWMutex
-	paths   map[adapter.Outbound]trafficPath
+	paths   map[adapter.Outbound]*trafficPath
 }
 
 var _ adapter.ConnectionTracker = (*trafficHooks)(nil)
@@ -172,7 +256,7 @@ var _ adapter.ConnectionTracker = (*trafficHooks)(nil)
 // The caller binds replacement leaves before publishing them and unbinds old
 // leaves after they drain. Existing wrappers carry their original identity.
 func (t *TrafficTracker) install(instance *box.Box, candidates []policy.Candidate) *trafficHooks {
-	hooks := &trafficHooks{tracker: t, paths: make(map[adapter.Outbound]trafficPath)}
+	hooks := &trafficHooks{tracker: t, paths: make(map[adapter.Outbound]*trafficPath)}
 	for _, candidate := range candidates {
 		if outbound, loaded := instance.Outbound().Outbound(candidate.Key.Tag); loaded {
 			hooks.bind(outbound, candidate)
@@ -199,9 +283,10 @@ func (h *trafficHooks) bind(leaf adapter.Outbound, candidate policy.Candidate) {
 	if detour, present := candidate.Outbound["detour"]; (present && detour != "" && detour != nil) || len(leaf.Dependencies()) != 0 {
 		return
 	}
-	path := trafficPath{key: key, digest: policy.PathDigest(policy.PathIdentity{Key: key})}
+	path := &trafficPath{key: key, digest: policy.PathDigest(policy.PathIdentity{Key: key})}
 	h.mu.Lock()
 	if _, bound := h.paths[leaf]; !bound {
+		path.generation = trafficGeneration.Add(1)
 		h.paths[leaf] = path
 	}
 	h.mu.Unlock()
@@ -221,14 +306,14 @@ func trafficObject(outbound adapter.Outbound) bool {
 	return value.Kind() == reflect.Pointer && !value.IsNil()
 }
 
-func (h *trafficHooks) path(metadata adapter.InboundContext) (trafficPath, bool) {
+func (h *trafficHooks) path(metadata adapter.InboundContext) (*trafficPath, bool) {
 	chain := metadata.OutboundChain
 	if metadata.Inbound == "" || len(chain) == 0 {
-		return trafficPath{}, false
+		return nil, false
 	}
 	leaf := chain[len(chain)-1]
 	if !trafficObject(leaf) {
-		return trafficPath{}, false
+		return nil, false
 	}
 	h.mu.RLock()
 	path, found := h.paths[leaf]
@@ -257,7 +342,7 @@ func (h *trafficHooks) RoutedPacketConnection(_ context.Context, conn N.PacketCo
 	return bufio.NewCounterPacketConn(conn, []N.CountFunc{h.counter(path, trafficUpload, true)}, []N.CountFunc{h.counter(path, trafficDownload, true)})
 }
 
-func (h *trafficHooks) counter(path trafficPath, direction int, packet bool) N.CountFunc {
+func (h *trafficHooks) counter(path *trafficPath, direction int, packet bool) N.CountFunc {
 	tracker := h.tracker
 	return func(n int64) { tracker.record(path, direction, n, packet) }
 }
@@ -272,7 +357,7 @@ func (h *trafficHooks) RoutedFlow(_ context.Context, metadata adapter.InboundCon
 
 type trafficFlow struct {
 	tracker *TrafficTracker
-	path    trafficPath
+	path    *trafficPath
 }
 
 func (*trafficFlow) AttachFlow(tun.FlowHandle)     {}

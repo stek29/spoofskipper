@@ -56,7 +56,7 @@ func (c *testTrafficPacket) WritePacket(buffer *buf.Buffer, _ M.Socksaddr) error
 
 func TestTrafficTrackersCountDirection(t *testing.T) {
 	var tracker TrafficTracker
-	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]*trafficPath)}
 	leaf := &testTrafficLeaf{tag: "leaf", kind: "vless"}
 	key := policy.Key{Tag: "leaf", Digest: "definition"}
 	hooks.bind(leaf, policy.Candidate{Key: key})
@@ -111,7 +111,7 @@ func TestTrafficTrackersCountDirection(t *testing.T) {
 
 func TestTrafficFreezesIdentityAcrossSameTagReplacement(t *testing.T) {
 	var tracker TrafficTracker
-	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]*trafficPath)}
 	original := &testTrafficLeaf{tag: "leaf", kind: "vless"}
 	replacement := &testTrafficLeaf{tag: "leaf", kind: "vless"}
 	first := policy.Key{Tag: "leaf", Digest: "a"}
@@ -150,7 +150,7 @@ func TestTrafficFreezesIdentityAcrossSameTagReplacement(t *testing.T) {
 
 func TestTrafficSkipsUnresolvedRoutes(t *testing.T) {
 	var tracker TrafficTracker
-	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]trafficPath)}
+	hooks := &trafficHooks{tracker: &tracker, paths: make(map[adapter.Outbound]*trafficPath)}
 	proxy := &testTrafficLeaf{tag: "leaf", kind: "vless"}
 	direct := &testTrafficLeaf{tag: UplinkTag, kind: "direct"}
 	detoured := &testTrafficLeaf{tag: "via", kind: "trojan"}
@@ -174,7 +174,7 @@ func TestTrafficWindowBoundsAndConcurrentSnapshots(t *testing.T) {
 	tracker := &TrafficTracker{clock: func() time.Time { return now }}
 	for i := 0; i <= trafficPathLimit; i++ {
 		key := policy.Key{Tag: fmt.Sprint(i), Digest: "definition"}
-		tracker.record(trafficPath{key: key}, trafficUpload, 1, false)
+		tracker.record(&trafficPath{key: key}, trafficUpload, 1, false)
 	}
 	if got := len(tracker.Snapshot()); got != trafficPathLimit {
 		t.Fatalf("traffic path limit: got %d", got)
@@ -183,7 +183,7 @@ func TestTrafficWindowBoundsAndConcurrentSnapshots(t *testing.T) {
 	if got := len(tracker.Snapshot()); got != 0 {
 		t.Fatalf("expired paths still produce traffic evidence: %d", got)
 	}
-	path := trafficPath{key: policy.Key{Tag: "new", Digest: "new"}}
+	path := &trafficPath{key: policy.Key{Tag: "new", Digest: "new"}}
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -227,5 +227,89 @@ func TestInstallTrafficTrackerBeforeStart(t *testing.T) {
 	}
 	if _, bound := hooks.path(adapter.InboundContext{Inbound: "fixture", OutboundChain: []adapter.Outbound{leaf}}); !bound {
 		t.Fatal("tracker could not bind a constructed leaf before box start")
+	}
+}
+
+func TestDownloadEvidenceWindowAndActivation(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	start := now
+	tracker := &TrafficTracker{clock: func() time.Time { return now }}
+	path := &trafficPath{key: policy.Key{Tag: "one", Digest: "one"}, digest: "path"}
+	tracker.record(path, trafficDownload, 200, false)
+	now = now.Add(time.Second)
+	since := now
+	tracker.record(path, trafficDownload, 1, false)
+	if tracker.hasRecentDownload(path, since, 1) {
+		t.Fatal("bucket spanning activation contributed bytes")
+	}
+	now = start.Add(trafficBucketWidth)
+	tracker.record(path, trafficDownload, 100, false)
+	if !tracker.hasRecentDownload(path, since, 100) || tracker.hasRecentDownload(path, since, 101) {
+		t.Fatal("wrong post-activation download threshold")
+	}
+	downloadAt := now
+	now = now.Add(trafficBucketWidth)
+	tracker.record(path, trafficUpload, 200, false)
+	if !tracker.hasRecentDownload(path, since, 100) {
+		t.Fatal("exact freshness boundary should qualify")
+	}
+	now = now.Add(time.Nanosecond)
+	if tracker.hasRecentDownload(path, since, 100) || !tracker.Snapshot()[0].LastDownloadAt.Equal(downloadAt) {
+		t.Fatal("upload refreshed download evidence")
+	}
+	now = start.Add(7 * trafficBucketWidth)
+	tracker.record(path, trafficDownload, 1, false)
+	if tracker.hasRecentDownload(path, since, 100) {
+		t.Fatal("fresh trickle renewed expired bulk bytes")
+	}
+}
+
+func TestDownloadEvidenceUsesCurrentBindingAcrossRestart(t *testing.T) {
+	tracker := new(TrafficTracker)
+	ctx := WithTrafficTracker(RuntimeContext(t.Context(), false), tracker)
+	raw := []byte(`{"outbounds":[{"type":"http","tag":"fixture","server":"127.0.0.1","server_port":1}]}`)
+	core := func() *Instance {
+		opts, err := Parse(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		box, err := newBox(ctx, opts, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = box.Close() })
+		key := policy.Key{Tag: "fixture", Digest: "definition"}
+		hooks := tracker.install(box, []policy.Candidate{{Key: key}})
+		return &Instance{ctx: ctx, box: box, traffic: hooks}
+	}
+	flow := func(i *Instance) *trafficFlow {
+		leaf, _ := i.box.Outbound().Outbound("fixture")
+		return i.traffic.RoutedFlow(t.Context(), adapter.InboundContext{Inbound: "tun", OutboundChain: []adapter.Outbound{leaf}}, nil, leaf).(*trafficFlow)
+	}
+	since := time.Now()
+	old := core()
+	oldFlow := flow(old)
+	path := oldFlow.path
+	oldFlow.CountReverse(100)
+	oldGeneration := old.DownloadGeneration(path.key, path.digest)
+	if oldGeneration == 0 || !old.HasRecentDownload(path.key, path.digest, oldGeneration, since, 100) {
+		t.Fatal("published leaf's download missing")
+	}
+	current := core()
+	newFlow := flow(current)
+	oldFlow.CountReverse(99)
+	newFlow.CountReverse(1)
+	generation := current.DownloadGeneration(path.key, path.digest)
+	if generation == 0 || generation == oldGeneration || current.HasRecentDownload(path.key, path.digest, generation, since, 100) {
+		t.Fatal("new binding inherited downloads for identical tag, definition and path")
+	}
+	newFlow.CountReverse(99)
+	if !current.HasRecentDownload(path.key, path.digest, generation, since, 100) || current.HasRecentDownload(path.key, path.digest, oldGeneration, since, 1) ||
+		current.HasRecentDownload(path.key, "other path", generation, since, 1) ||
+		current.HasRecentDownload(policy.Key{Tag: "fixture", Digest: "other"}, path.digest, generation, since, 1) {
+		t.Fatal("published definition/path lookup disagrees with routed traffic")
+	}
+	if samples := tracker.Snapshot(); len(samples) != 1 || samples[0].DownloadBytes != 299 {
+		t.Fatal("status did not aggregate the same immutable identity across instances")
 	}
 }
