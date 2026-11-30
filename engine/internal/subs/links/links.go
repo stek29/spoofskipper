@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrXHTTP       = errors.New("the xhttp transport is not supported by this sing-box")
-	errInvalidLink = errors.New("invalid or unsupported proxy link")
+	ErrXHTTP        = errors.New("the xhttp transport is not supported by this sing-box")
+	ErrHTTPNotProxy = errors.New("HTTP link is a web page, not a proxy")
+	errInvalidLink  = errors.New("invalid or unsupported proxy link")
 )
 
 // ParseLink parses one share link into a sing-box outbound.
@@ -32,7 +33,9 @@ func ParseLinkWithWarnings(link string) (map[string]any, int, error) {
 			switch refusal.ID {
 			case "xhttp":
 				return nil, 0, ErrXHTTP
-			case "vless-encryption":
+			case "http-not-a-proxy":
+				return nil, 0, ErrHTTPNotProxy
+			case "vless-encryption", "certificate-pin":
 				return nil, 0, errors.New(sharelink.PlainMessage(err.Error(), nil))
 			}
 		}

@@ -147,7 +147,7 @@ func ReadFingerprints(config map[string]any) ([]string, error) {
 	return pool, nil
 }
 
-// AssignFingerprints spreads the pool over TLS outbounds by a hash of the tag,
+// AssignFingerprints spreads the pool over uTLS-capable outbounds by a hash of the tag,
 // stable across refreshes; it overrides the link's fingerprint. The input is
 // not modified.
 func AssignFingerprints(out Output, pool []string) Output {
@@ -156,7 +156,7 @@ func AssignFingerprints(out Output, pool []string) Output {
 	}
 	outbounds := make([]map[string]any, 0, len(out.Outbounds))
 	for _, outbound := range out.Outbounds {
-		if tls, ok := outbound["tls"].(map[string]any); ok && tls["enabled"] == true {
+		if tls, ok := outbound["tls"].(map[string]any); ok && tls["enabled"] == true && supportsFingerprint(outbound, tls) {
 			tag, _ := outbound["tag"].(string)
 			sum := sha256.Sum256([]byte(tag))
 			index := binary.BigEndian.Uint32(sum[:4]) % uint32(len(pool))
@@ -168,4 +168,16 @@ func AssignFingerprints(out Output, pool []string) Output {
 		outbounds = append(outbounds, outbound)
 	}
 	return Output{Outbounds: outbounds, Groups: out.Groups}
+}
+
+func supportsFingerprint(outbound, tls map[string]any) bool {
+	switch outbound["type"] {
+	case "hysteria", "hysteria2", "tuic", "naive":
+		return false
+	}
+	if engine, _ := tls["engine"].(string); engine != "" && engine != "go" {
+		return false
+	}
+	transport, _ := outbound["transport"].(map[string]any)
+	return transport["type"] != "quic"
 }

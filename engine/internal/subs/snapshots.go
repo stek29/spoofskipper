@@ -47,10 +47,8 @@ func ReadSnapshot(stateDir, prefix string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
 	var s Snapshot
-	if err := decoder.Decode(&s); err != nil || s.Provider != prefix || len(s.Output.Outbounds) == 0 {
+	if err := decodeSingleJSON(data, &s); err != nil || s.Provider != prefix || len(s.Output.Outbounds) == 0 {
 		return nil, fmt.Errorf("invalid provider snapshot for %q", prefix)
 	}
 	return &s, nil

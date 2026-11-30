@@ -112,9 +112,15 @@ func (p *Providers) NextRefresh(attempts map[string]time.Time) time.Time {
 // failed ones kept as last good. between runs after each attempt. Only an
 // invalid outbound_settings fails the whole refresh.
 func (p *Providers) Refresh(ctx context.Context, attempts map[string]time.Time, force bool, between func()) (map[string]*Snapshot, error) {
+	return p.refresh(ctx, attempts, force, between, true)
+}
+
+func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, force bool, between func(), keepLastGood bool) (map[string]*Snapshot, error) {
 	pending := make(map[string]*Snapshot, len(p.Snapshots))
-	for prefix, snapshot := range p.Snapshots {
-		pending[prefix] = snapshot
+	if keepLastGood {
+		for prefix, snapshot := range p.Snapshots {
+			pending[prefix] = snapshot
+		}
 	}
 	global, types, err := transform.ReadOutboundSettings(p.Config.Raw)
 	if err != nil {
@@ -133,7 +139,7 @@ func (p *Providers) Refresh(ctx context.Context, attempts map[string]time.Time, 
 		} else {
 			fields := map[string]any{"provider": prefix, "error": errorKind(err), "missing": true,
 				"snapshot_age_seconds": nil}
-			if old := pending[prefix]; old != nil {
+			if old := p.Snapshots[prefix]; old != nil {
 				fields["missing"] = false
 				fields["snapshot_age_seconds"] = unixSeconds(p.now()) - old.FetchedAt
 			}
@@ -164,7 +170,10 @@ func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any
 	if err != nil {
 		return Output{}, Metadata{}, err
 	}
-	output, err := ParseBody(body, options, p.Log)
+	output, err := ParseBody(body, options, func(event string, fields map[string]any) {
+		fields["provider"] = spec.Prefix
+		p.Log(event, fields)
+	})
 	if err != nil {
 		return Output{}, Metadata{}, err
 	}
@@ -188,24 +197,28 @@ var (
 // extract and parse links, then transform tags and groups.
 func ParseBody(body string, options transform.Options, log Logger) (Output, error) {
 	decoded := links.DecodeBody(body)
-	if unsupported := links.CountUnsupported(decoded); unsupported > 0 && log != nil {
-		log("subscription_unsupported_entries", map[string]any{"count": unsupported})
-	}
-	found := links.ExtractLinks(decoded)
-	if len(found) == 0 {
-		return Output{}, ErrNoLinks
-	}
-	outbounds := make([]map[string]any, 0, len(found))
+	unsupported := links.CountUnsupported(decoded)
 	warnings := 0
 	if log != nil {
 		defer func() {
+			if unsupported > 0 {
+				log("subscription_unsupported_entries", map[string]any{"count": unsupported})
+			}
 			if warnings > 0 {
 				log("subscription_link_warnings", map[string]any{"count": warnings})
 			}
 		}()
 	}
+	found := links.ExtractLinks(decoded)
+	proxyLinks := len(found)
+	outbounds := make([]map[string]any, 0, len(found))
 	for _, link := range found {
 		outbound, count, err := links.ParseLinkWithWarnings(link)
+		if errors.Is(err, links.ErrHTTPNotProxy) {
+			unsupported++
+			proxyLinks--
+			continue
+		}
 		if errors.Is(err, links.ErrXHTTP) && slices.Contains(options.ExcludeTransportTypes, "xhttp") {
 			continue
 		}
@@ -215,11 +228,28 @@ func ParseBody(body string, options transform.Options, log Logger) (Output, erro
 		warnings += count
 		outbounds = append(outbounds, outbound)
 	}
+	if proxyLinks == 0 {
+		return Output{}, ErrNoLinks
+	}
 	return transform.Transform(outbounds, options)
 }
 
 // Commit writes the pending snapshots that changed and makes them current.
 func (p *Providers) Commit(pending map[string]*Snapshot) error {
+	return p.commit(context.Background(), pending)
+}
+
+func (p *Providers) commit(ctx context.Context, pending map[string]*Snapshot) error {
+	outputs := make(map[string]Output, len(pending))
+	for prefix, snapshot := range pending {
+		outputs[prefix] = snapshot.Output
+	}
+	if _, err := Merge(p.Config.Subscriptions, outputs); err != nil {
+		return errors.New("cannot merge pending subscription snapshots")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for prefix, snapshot := range pending {
 		if snapshot != p.Snapshots[prefix] {
 			if err := WriteSnapshot(p.StateDir, snapshot); err != nil {
@@ -234,8 +264,11 @@ func (p *Providers) Commit(pending map[string]*Snapshot) error {
 // Bootstrap seeds a snapshot for every provider, or writes nothing: a partial
 // seed would start the core without a provider's outbounds.
 func Bootstrap(ctx context.Context, p *Providers) error {
-	pending, err := p.Refresh(ctx, nil, false, nil)
+	pending, err := p.refresh(ctx, nil, false, nil, false)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	var missing []string
@@ -248,7 +281,7 @@ func Bootstrap(ctx context.Context, p *Providers) error {
 		p.Log("bootstrap_failed", map[string]any{"missing": missing})
 		return fmt.Errorf("bootstrap: %d of %d providers failed", len(missing), len(p.Config.Subscriptions))
 	}
-	if err := p.Commit(pending); err != nil {
+	if err := p.commit(ctx, pending); err != nil {
 		return err
 	}
 	prefixes := make([]string, 0, len(pending))

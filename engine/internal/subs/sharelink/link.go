@@ -129,9 +129,18 @@ func Decode(link string) (*Outbound, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		switch linkScheme.outbound {
+		case C.TypeVLESS, C.TypeTrojan:
+			if err := d.checkTransport(); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	typed, err := linkScheme.decode(d)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := d.checkCertificatePin(); err != nil {
 		return nil, nil, err
 	}
 	options, err := objectOf(typed)

@@ -74,8 +74,22 @@ func ownALPN(tlsOptions *option.OutboundTLSOptions) {
 	}
 }
 
-// transport reads the transport of a link of the VLESS family. tls tells whether the
-// link has TLS, and serverName the name it is asked by.
+func checkTransportType(network string) error {
+	switch strings.ToLower(network) {
+	case "xhttp", "splithttp":
+		return refuse("xhttp", "the xhttp transport is not supported by this sing-box")
+	}
+	return nil
+}
+
+func (d *decoder) checkTransport() error {
+	if err := checkTransportType(d.query["type"]); err != nil {
+		return err
+	}
+	return checkTransportType(d.query["sb.transport.type"])
+}
+
+// transport reads the transport of a link of the VLESS family.
 func (d *decoder) transport(tlsOptions *option.OutboundTLSOptions) (*option.V2RayTransportOptions, error) {
 	d.reads("type", "host", "path", "mode", "xhttpmode", "extra", "x_padding_bytes", "headertype", "servicename", "authority",
 		"ed", "eh", "method", "seed", "mtu", "tti", "quicsecurity", "key",
@@ -208,8 +222,6 @@ func (d *decoder) transport(tlsOptions *option.OutboundTLSOptions) (*option.V2Ra
 			Type:               C.V2RayTransportTypeHTTPUpgrade,
 			HTTPUpgradeOptions: option.V2RayHTTPUpgradeOptions{Host: d.query["host"], Path: path},
 		}, nil
-	case "xhttp", "splithttp":
-		return nil, refuse("xhttp", "the xhttp transport is not supported by this sing-box")
 	case "quic":
 		// the QUIC transport of V2Ray; its packet masks are not in sing-box
 		if security := strings.ToLower(d.query["quicsecurity"]); security != "" && security != "none" {

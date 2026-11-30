@@ -94,6 +94,23 @@ func TestFingerprintPoolIsSpreadByTagAndOverridesLinks(t *testing.T) {
 	}
 }
 
+func TestFingerprintPoolSkipsIncompatibleTLS(t *testing.T) {
+	for _, outbound := range []map[string]any{
+		{"type": "hysteria"}, {"type": "hysteria2"}, {"type": "tuic"}, {"type": "naive"},
+		{"type": "vless", "transport": map[string]any{"type": "quic"}},
+		{"type": "trojan", "tls": map[string]any{"enabled": true, "engine": "apple"}},
+		{"type": "http", "tls": map[string]any{"enabled": true, "engine": "windows"}},
+	} {
+		if outbound["tls"] == nil {
+			outbound["tls"] = map[string]any{"enabled": true}
+		}
+		input := Output{Outbounds: []map[string]any{outbound}}
+		if got := AssignFingerprints(input, []string{"chrome"}); !reflect.DeepEqual(got, input) {
+			t.Errorf("added uTLS to incompatible outbound: %v", got.Outbounds)
+		}
+	}
+}
+
 func TestSettingsResultSharesNothingWithInputs(t *testing.T) {
 	global := map[string]any{"tls": map[string]any{"alpn": []any{"h2"}}}
 	out := Output{Outbounds: []map[string]any{{"type": "vless", "tag": "a"}, {"type": "vless", "tag": "b"}}}

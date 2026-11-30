@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -54,10 +55,8 @@ func ReadConfig(configDir string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
 	var raw map[string]any
-	if err := decoder.Decode(&raw); err != nil || raw == nil {
+	if err := decodeSingleJSON(data, &raw); err != nil || raw == nil {
 		return Config{}, errSpecs
 	}
 	list, ok := raw["subscriptions"].([]any)
@@ -102,6 +101,18 @@ func ReadConfig(configDir string) (Config, error) {
 	}
 	config.Raw = raw
 	return config, nil
+}
+
+func decodeSingleJSON(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("trailing JSON data")
+	}
+	return nil
 }
 
 // ReadSpecs returns the configured subscriptions in order, or nil when there

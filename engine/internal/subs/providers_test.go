@@ -316,7 +316,9 @@ func TestParserProviderWarningsAndExcludedXHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const input = "vless://uuid@localhost:443?type=xhttp#excluded\n" +
+	const input = "vless://uuid@localhost:443?type=xhttp&encryption=unsupported#excluded\n" +
+		"vless://uuid@localhost:443?type=splithttp&encryption=unsupported#excluded\n" +
+		"vless://uuid@localhost:443?sb.transport.type=splithttp&encryption=unsupported#excluded\n" +
 		"trojan://secret@localhost:443?private-parameter=private-value#usable"
 	calls := 0
 	output, err := ParseBody(input, options, func(event string, fields map[string]any) {
@@ -329,8 +331,10 @@ func TestParserProviderWarningsAndExcludedXHTTP(t *testing.T) {
 		t.Fatalf("got %d outbounds, %d warning events and error %v", len(output.Outbounds), calls, err)
 	}
 	options.ExcludeTransportTypes = nil
-	if _, err := ParseBody(input, options, nil); err == nil || !strings.Contains(err.Error(), "xhttp") {
-		t.Fatalf("want xHTTP refusal, got %v", err)
+	for _, link := range strings.Split(input, "\n")[:3] {
+		if _, err := ParseBody(link, options, nil); err == nil || !strings.Contains(err.Error(), "xhttp") {
+			t.Fatalf("want xHTTP refusal, got %v", err)
+		}
 	}
 }
 
@@ -374,15 +378,20 @@ func TestFetchBounds(t *testing.T) {
 // Python: test_provider_headers_reach_http_request_and_stay_provider_specific.
 func TestProviderHeaders(t *testing.T) {
 	f := newFixture(t)
-	f.spec(0)["headers"] = map[string]any{"user-agent": "ExampleClient/1.0", "X-Hwid": "fixture-device-123"}
+	f.spec(0)["headers"] = map[string]any{"user-agent": "ExampleClient/1.0", "X-Hwid": "fixture-device-123", "Host": "virtual.example.test"}
 	f.writeSpecs()
 	f.served.set("a", body(trojan, "Profile-Update-Interval", "6"))
 	f.served.set("b", body(trojan))
-	pending := f.refresh(f.providers(), nil, false)
+	providers := f.providers()
+	providers.Fetcher = Fetcher{}
+	pending := f.refresh(providers, nil, false)
 	if pending["a"].ProfileRefreshSeconds != 21600 {
 		t.Fatalf("metadata %v", pending["a"].ProfileRefreshSeconds)
 	}
 	a, b := f.served.requests[0], f.served.requests[1]
+	if a.Host != "virtual.example.test" || a.Host == b.Host || !a.Close || !b.Close {
+		t.Fatal("expected provider-specific Host and one-shot connections")
+	}
 	if a.Header.Get("User-Agent") != "ExampleClient/1.0" || a.Header.Get("X-Hwid") != "fixture-device-123" {
 		t.Fatalf("provider headers: %v", a.Header)
 	}

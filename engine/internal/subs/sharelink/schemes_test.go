@@ -2,6 +2,7 @@ package sharelink
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -78,9 +79,9 @@ func TestSchemes(t *testing.T) {
 			`{"type":"hysteria2","server":"example.com","server_port":443,"tls":{"enabled":true}}`, nil,
 		},
 		"hysteria2 with a list of ports and speeds": {
-			"hysteria2://p@example.com:443,5000-6000/?upmbps=50&down=200%20Mbps&pinSHA256=AB%3ACD",
+			"hysteria2://p@example.com:443,5000-6000/?upmbps=50&down=200%20Mbps",
 			`{"type":"hysteria2","server":"example.com","server_port":443,"server_ports":["443:443","5000:6000"],"up_mbps":50,"down_mbps":200,"password":"p","tls":{"enabled":true}}`,
-			[]string{"the pinned certificate (pcs, pinSHA256) is not supported"},
+			nil,
 		},
 		"hysteria2 with mport": {
 			"hysteria2://p@[2001:db8::1]:443?mport=20000-30000",
@@ -196,5 +197,45 @@ func TestSchemeRefusals(t *testing.T) {
 		outbound, _, err := Decode(link)
 		require.Error(t, err, name)
 		require.Nil(t, outbound, name)
+	}
+}
+
+func TestCertificateHashesRefused(t *testing.T) {
+	for _, link := range []string{
+		"hysteria2://p@example.test?pinSHA256=fixture-hash",
+		"hysteria2://p@example.test?insecure=1&pinSHA256=fixture-hash",
+		"hysteria2://p@example.test?sb.tls.insecure=true&pinSHA256=fixture-hash",
+		"hysteria2://p@example.test?insecure=1&sb.tls.certificate_sha256=fixture-hash",
+		policyBase + "security=tls&cert=fixture-cert&pcs=fixture-hash",
+		"vmess://" + b64(`{"add":"example.test","port":443,"id":"short-user","tls":"tls","pinSHA256":"fixture-hash"}`),
+	} {
+		require.Equal(t, "certificate-pin", refusalID(t, link))
+	}
+}
+
+func TestVMessJSONGRPCServiceName(t *testing.T) {
+	for _, test := range []struct{ fields, want string }{
+		{`"serviceName":"pkg.Explicit-Service"`, "pkg.Explicit-Service"},
+		{`"path":"Legacy-Service"`, "Legacy-Service"},
+		{`"path":"/Legacy-Service/Tun"`, "Legacy-Service"},
+		{`"path":"/unused/path","serviceName":"Explicit"`, "Explicit"},
+	} {
+		link := "vmess://" + b64(`{"add":"example.test","port":443,"id":"short-user","net":"grpc",`+test.fields+`}`)
+		content, _ := decodeJSON(t, link)
+		var outbound struct {
+			Transport struct {
+				ServiceName string `json:"service_name"`
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(content), &outbound))
+		require.Equal(t, test.want, outbound.Transport.ServiceName)
+	}
+}
+
+func TestVMessJSONRequiresUserID(t *testing.T) {
+	for _, field := range []string{"", `,"id":""`, `,"id":null`, `,"id":"  "`} {
+		outbound, _, err := Decode("vmess://" + b64(`{"add":"example.test","port":443`+field+`}`))
+		require.ErrorContains(t, err, "missing VMess user ID")
+		require.Nil(t, outbound)
 	}
 }

@@ -62,13 +62,40 @@ func (f Fetcher) Fetch(ctx context.Context, url string, headers map[string]strin
 	request.Header.Set("User-Agent", UserAgent)
 	request.Header.Set("Accept", "*/*")
 	for key, value := range headers { // already validated and lower-cased
-		request.Header.Set(key, value)
+		if key == "host" {
+			request.Host = value
+		} else {
+			request.Header.Set(key, value)
+		}
 	}
 	client := f.Client
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: ReadTimeout, Proxy: nil}}
+		client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: ReadTimeout, DisableKeepAlives: true}}
 	}
-	response, err := client.Do(request)
+	safeClient := *client
+	scheme, host := request.URL.Scheme, request.URL.Host
+	hostOverride, checkRedirect := headers["host"], client.CheckRedirect
+	sameOrigin := func(next *http.Request) bool {
+		return next.URL != nil && next.URL.Scheme == scheme && next.URL.Host == host
+	}
+	safeClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !sameOrigin(next) {
+			return ErrFetchFailed
+		}
+		if hostOverride != "" {
+			next.Host = hostOverride
+		}
+		if checkRedirect != nil {
+			if err := checkRedirect(next, via); err != nil {
+				return err
+			}
+			if !sameOrigin(next) {
+				return ErrFetchFailed
+			}
+		}
+		return nil
+	}
+	response, err := safeClient.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", Metadata{}, ErrFetchDeadline

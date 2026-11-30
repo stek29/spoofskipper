@@ -375,8 +375,8 @@ func (d *decoder) fallback(outboundType string, options *object) error {
 				continue
 			}
 		case "transport.type":
-			if strings.EqualFold(entry.text, "xhttp") || strings.EqualFold(entry.text, "splithttp") {
-				return refuse("xhttp", "the xhttp transport is not supported by this sing-box")
+			if err := checkTransportType(entry.text); err != nil {
+				return err
 			}
 		}
 		valueType, mapValue, err := optionType(structType, segments, options, "")

@@ -36,7 +36,9 @@ Trojan, Shadowsocks, VMess, SOCKS, HTTP(S), Hysteria 1 and 2, TUIC, AnyTLS
 and NaiveProxy links. The current engine build lacks NaiveProxy runtime
 support. Upstream sing-box lacks xHTTP and VLESS encryption, which the
 decoder refuses until the planned fork adds support. Providers exclude
-xHTTP by default. Well-formed link tags stay compatible with Python while
+xHTTP by default. The decoder also refuses links with certificate hashes
+(`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
+hashes. Well-formed link tags stay compatible with Python while
 outbound JSON can differ. The provider log records only warning counts.
 Regexes use Go's
 `regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
@@ -71,7 +73,9 @@ python3 scripts/render-parity.py --go-binary bin/spoofskipper \
 `scripts/subs-parity.py` fetches each configured provider once and compares
 the Python and Go parsers on the same body. It reports per-provider counts
 of tags seen on each side and differing outbound JSON paths for shared
-tags. For an offline comparison, pass `--bodies DIR`. Without it, the
+tags. It intentionally always exits zero; inspect the report for differences
+or providers that could not be compared. For an offline comparison, pass
+`--bodies DIR`. Without it, the
 script sends the configured subscription URLs and headers:
 
 ```sh

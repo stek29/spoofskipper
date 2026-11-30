@@ -67,8 +67,8 @@ func TestOtherTransports(t *testing.T) {
 
 func TestWarnings(t *testing.T) {
 	t.Parallel()
-	_, warnings := decodeJSON(t, "vless://"+testUUID+"@example.org:443?security=reality&pbk=K&pqv=V&ech=E&pcs=P&fm=F&type=grpc&authority=a")
-	require.Len(t, warnings, 5)
+	_, warnings := decodeJSON(t, "vless://"+testUUID+"@example.org:443?security=reality&pbk=K&pqv=V&ech=E&fm=F&type=grpc&authority=a")
+	require.Len(t, warnings, 4)
 }
 
 func TestErrors(t *testing.T) {

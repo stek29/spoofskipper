@@ -37,6 +37,39 @@ func TestReadSpecs(t *testing.T) {
 	}
 }
 
+func TestSpecsAndSnapshotsRejectTrailingJSON(t *testing.T) {
+	dir := t.TempDir()
+	const specs = `{"subscriptions":[{"prefix":"fixture","refresh_seconds":9007199254740993}]}`
+	const snapshot = `{"provider":"fixture","output":{"outbounds":[{"tag":"fixture","port":9007199254740993}]}}`
+	statePath := SnapshotPath(dir, "fixture")
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"\n\t ", ` {"secret":"fixture"}`, " not-json", " null"} {
+		if err := os.WriteFile(filepath.Join(dir, SpecsFile), []byte(specs+suffix), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, []byte(snapshot+suffix), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config, configErr := ReadConfig(dir)
+		state, stateErr := ReadSnapshot(dir, "fixture")
+		if suffix != "\n\t " {
+			if configErr != errSpecs || stateErr == nil || stateErr.Error() != `invalid provider snapshot for "fixture"` {
+				t.Fatal("trailing data was accepted or error was not sanitized")
+			}
+			continue
+		}
+		if configErr != nil || stateErr != nil {
+			t.Fatalf("trailing whitespace rejected: %v, %v", configErr, stateErr)
+		}
+		const exact = json.Number("9007199254740993")
+		if config.Subscriptions[0].Raw["refresh_seconds"] != exact || state.Output.Outbounds[0]["port"] != exact {
+			t.Fatal("JSON number was rounded or converted")
+		}
+	}
+}
+
 func TestSnapshotPathMatchesPython(t *testing.T) {
 	// Digests from Python: hashlib.sha256(prefix.encode()).hexdigest()
 	for prefix, digest := range map[string]string{

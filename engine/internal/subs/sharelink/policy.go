@@ -2,12 +2,9 @@ package sharelink
 
 // The policy of the decoder: what a link may ask for that sing-box does not do.
 //
-// A link is refused only when the server cannot be reached without the feature, or when
-// the outbound made of it would not work: an error means that the link, as it is, does
-// not work in sing-box. What the client alone decides (a fingerprint, a fragmenting of
-// its own packets, a multiplexing mode the server serves either way) and what only adds
-// a check (a pinned certificate, the ML-DSA check of REALITY) is a warning: the outbound
-// is made and connects.
+// A link is refused when it would not work in sing-box or when a requested certificate
+// pin cannot be preserved. Client preferences such as a fingerprint or packet
+// fragmentation can be reported as warnings when the outbound can still connect.
 //
 // refusals lists every refusal by its ID with what it rests on. "lab" is the interop
 // stand against Xray-core 26.9.9 of 2026-10-08 (research_notes/r13/a1-lab.md in the
@@ -17,6 +14,7 @@ var refusals = map[string]string{
 	"security":              "a value of security other than none, tls and reality names a transport security sing-box does not have (xtls)",
 	"fingerprint-reality":   "REALITY is built on uTLS: Xray refuses a fingerprint it does not know too",
 	"vless-encryption":      "upstream sing-box does not support VLESS encryption",
+	"certificate-pin":       "sing-box pins public keys, not whole certificates; replacing or ignoring the certificate hash would weaken the requested server identity check",
 	"xhttp":                 "upstream sing-box does not support the xhttp transport",
 	"flow":                  "a flow other than xtls-rprx-vision is not in sing-box; Xray has removed the older ones",
 	"flow-transport":        "lab: with the flow over ws and grpc sing-box fails every connection itself, over httpupgrade Xray answers \"XTLS only supports TLS and REALITY directly\"; over xhttp Xray takes a flow only with VLESS Encryption, and with it the flow is taken over every transport; the http transport fails as ws does",

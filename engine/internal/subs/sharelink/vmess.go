@@ -50,6 +50,7 @@ type vmessLink struct {
 	HeaderType    vmessText `json:"type"`
 	Host          vmessText `json:"host"`
 	Path          vmessText `json:"path"`
+	ServiceName   vmessText `json:"serviceName"`
 	TLS           vmessText `json:"tls"`
 	SNI           vmessText `json:"sni"`
 	ALPN          vmessText `json:"alpn"`
@@ -58,6 +59,8 @@ type vmessLink struct {
 	Insecure      vmessText `json:"insecure"`
 	PublicKey     vmessText `json:"pbk"`
 	ShortID       vmessText `json:"sid"`
+	PCS           vmessText `json:"pcs"`
+	PinSHA256     vmessText `json:"pinSHA256"`
 }
 
 // vmess reads a VMess link in either of its forms: the one of v2rayN, base64 of a JSON
@@ -74,19 +77,15 @@ func (d *decoder) vmess() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := d.checkTransport(); err != nil {
+			return nil, err
+		}
 		return d.vmessURL()
 	}
 	var link vmessLink
 	err := json.Unmarshal(decoded, &link)
 	if err != nil {
 		return nil, E.New("read the JSON of the link: ", plainJSONError(err))
-	}
-	if link.Address == "" {
-		return nil, E.New("invalid server address")
-	}
-	port, err := strconv.ParseUint(string(link.Port), 10, 16)
-	if err != nil || port == 0 {
-		return nil, E.New("invalid server port", shown(string(link.Port)))
 	}
 	d.tag = string(link.Name)
 	// the rest is read as the parameters of the URL form are
@@ -102,14 +101,28 @@ func (d *decoder) vmess() (any, error) {
 		"pbk":           string(link.PublicKey),
 		"sid":           string(link.ShortID),
 		"encryption":    string(link.Security),
+		"pcs":           string(link.PCS),
+		"pinsha256":     string(link.PinSHA256),
+	}
+	if err := d.checkTransport(); err != nil {
+		return nil, err
+	}
+	if link.Address == "" {
+		return nil, E.New("invalid server address")
+	}
+	port, err := strconv.ParseUint(string(link.Port), 10, 16)
+	if err != nil || port == 0 {
+		return nil, E.New("invalid server port", shown(string(link.Port)))
 	}
 	if d.query["allowinsecure"] == "" {
 		d.query["allowinsecure"] = string(link.Insecure)
 	}
 	switch d.query["type"] {
 	case "grpc":
-		// the service name is in "path", the mode in "type"
-		d.query["servicename"] = d.query["path"]
+		d.query["servicename"] = string(link.ServiceName)
+		if d.query["servicename"] == "" {
+			d.query["servicename"] = d.query["path"]
+		}
 		if mode := strings.ToLower(string(link.HeaderType)); mode == "gun" || mode == "multi" {
 			d.query["mode"] = mode
 		}
@@ -148,6 +161,9 @@ func (d *decoder) vmessURL() (any, error) {
 
 func (d *decoder) vmessOptions(user string, server option.ServerOptions, alterID int) (any, error) {
 	d.reads("encryption", "packetencoding", "packet-encoding")
+	if strings.TrimSpace(user) == "" {
+		return nil, E.New("missing VMess user ID")
+	}
 	uuid, err := xrayUUID(user)
 	if err != nil {
 		return nil, err

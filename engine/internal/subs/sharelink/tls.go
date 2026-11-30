@@ -68,6 +68,13 @@ func (d *decoder) utlsOf(fingerprint string, reality bool) (*option.OutboundUTLS
 	return &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fingerprint}, nil
 }
 
+func (d *decoder) checkCertificatePin() error {
+	if d.first("pcs", "pinsha256", "sb.tls.pcs", "sb.tls.pinsha256", "sb.tls.certificate_sha256") != "" {
+		return refuse("certificate-pin", "certificate hashes (pcs, pinSHA256) are not supported by this sing-box")
+	}
+	return nil
+}
+
 // The parameters of TLS every scheme reads the same way.
 func (d *decoder) tlsCommon(tlsOptions *option.OutboundTLSOptions) {
 	d.reads("sni", "servername", "peer", "allowinsecure", "allow_insecure", "insecure", "skip-cert-verify",
@@ -86,11 +93,6 @@ func (d *decoder) tlsCommon(tlsOptions *option.OutboundTLSOptions) {
 		tlsOptions.Certificate = strings.Split(strings.ReplaceAll(certificate, "\r\n", "\n"), "\n")
 	}
 	tlsOptions.ECH = d.ech()
-	if d.first("pcs", "pinsha256") != "" && !tlsOptions.Insecure && len(tlsOptions.Certificate) == 0 {
-		// Xray and Hysteria pin the hash of a certificate, sing-box that of a public key:
-		// one cannot be made from the other
-		d.warn("the pinned certificate (pcs, pinSHA256) is not supported: the server is verified against the system roots, and one with a self-signed certificate is refused")
-	}
 	if names := splitList(d.query["vcn"]); len(names) > 0 && !tlsOptions.Insecure {
 		// Xray verifies the certificate by these names instead of the one it sends
 		same := false
