@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package subs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"time"
+
+	"github.com/stek29/spoofskipper/engine/internal/subs/links"
+	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
+)
+
+// DefaultRefreshSeconds is Settings.refresh_seconds.
+const DefaultRefreshSeconds = 7200
+
+// Logger receives structured events. Fields never hold URLs, headers or
+// upstream error text.
+type Logger func(event string, fields map[string]any)
+
+// Providers keeps the last-good snapshot of every configured subscription
+// and refreshes them. It mirrors subscriptions.Providers.
+type Providers struct {
+	Config   Config
+	StateDir string
+	// RefreshSeconds is the default and the cap for advertised intervals.
+	RefreshSeconds float64
+	Fetcher        Fetcher
+	Log            Logger
+	// Snapshots are the committed snapshots by prefix.
+	Snapshots map[string]*Snapshot
+
+	now func() time.Time
+}
+
+// NewProviders reads the specs and the snapshots already on disk. A snapshot
+// that does not belong to its provider or has no outbounds is an error, as in
+// Python.
+func NewProviders(configDir, stateDir string, refreshSeconds float64, fetcher Fetcher, log Logger) (*Providers, error) {
+	config, err := ReadConfig(configDir)
+	if err != nil {
+		return nil, err
+	}
+	if refreshSeconds <= 0 {
+		refreshSeconds = DefaultRefreshSeconds
+	}
+	if log == nil {
+		log = func(string, map[string]any) {}
+	}
+	p := &Providers{Config: config, StateDir: stateDir, RefreshSeconds: refreshSeconds,
+		Fetcher: fetcher, Log: log, Snapshots: map[string]*Snapshot{}, now: time.Now}
+	for _, spec := range config.Subscriptions {
+		snapshot, err := ReadSnapshot(stateDir, spec.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot != nil {
+			p.Snapshots[spec.Prefix] = snapshot
+		}
+	}
+	return p, nil
+}
+
+// RefreshAt is when spec is next due: its own refresh_seconds, or else the
+// provider's advertised interval capped at RefreshSeconds, after the last
+// attempt. A provider never attempted is due now.
+func (p *Providers) RefreshAt(spec Spec, attempts map[string]time.Time) time.Time {
+	last, ok := attempts[spec.Prefix]
+	if !ok {
+		return time.Time{}
+	}
+	interval := spec.RefreshSeconds
+	if interval == 0 {
+		interval = p.RefreshSeconds
+		if snapshot := p.Snapshots[spec.Prefix]; snapshot != nil && snapshot.ProfileRefreshSeconds > 0 {
+			interval = min(snapshot.ProfileRefreshSeconds, p.RefreshSeconds)
+		}
+	}
+	return last.Add(seconds(interval))
+}
+
+// NextRefresh is the earliest RefreshAt. It forgets attempts of removed
+// providers, so re-adding one makes it due immediately.
+func (p *Providers) NextRefresh(attempts map[string]time.Time) time.Time {
+	configured := map[string]bool{}
+	for _, spec := range p.Config.Subscriptions {
+		configured[spec.Prefix] = true
+	}
+	for prefix := range attempts {
+		if !configured[prefix] {
+			delete(attempts, prefix)
+		}
+	}
+	if len(p.Config.Subscriptions) == 0 {
+		return p.now().Add(seconds(p.RefreshSeconds))
+	}
+	var next time.Time
+	for i, spec := range p.Config.Subscriptions {
+		if at := p.RefreshAt(spec, attempts); i == 0 || at.Before(next) {
+			next = at
+		}
+	}
+	return next
+}
+
+// Refresh fetches the due providers (all of them when attempts is nil or
+// force is set) and returns the pending snapshots: refreshed ones replaced,
+// failed ones kept as last good. between runs after each attempt. Only an
+// invalid outbound_settings fails the whole refresh.
+func (p *Providers) Refresh(ctx context.Context, attempts map[string]time.Time, force bool, between func()) (map[string]*Snapshot, error) {
+	pending := make(map[string]*Snapshot, len(p.Snapshots))
+	for prefix, snapshot := range p.Snapshots {
+		pending[prefix] = snapshot
+	}
+	global, types, err := transform.ReadOutboundSettings(p.Config.Raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, spec := range p.Config.Subscriptions {
+		prefix := spec.Prefix
+		if attempts != nil && !force && p.now().Before(p.RefreshAt(spec, attempts)) {
+			continue
+		}
+		output, metadata, err := p.render(ctx, spec, global, types)
+		if err == nil {
+			pending[prefix] = &Snapshot{Provider: prefix, FetchedAt: unixSeconds(p.now()), Output: output,
+				ProfileRefreshSeconds: metadata.ProfileRefreshSeconds}
+			p.Log("provider_refreshed", map[string]any{"provider": prefix, "candidates": len(output.Outbounds)})
+		} else {
+			fields := map[string]any{"provider": prefix, "error": errorKind(err), "missing": true,
+				"snapshot_age_seconds": nil}
+			if old := pending[prefix]; old != nil {
+				fields["missing"] = false
+				fields["snapshot_age_seconds"] = unixSeconds(p.now()) - old.FetchedAt
+			}
+			p.Log("provider_refresh_failed", fields)
+		}
+		if attempts != nil {
+			attempts[prefix] = p.now()
+		}
+		if between != nil {
+			between()
+		}
+	}
+	return pending, nil
+}
+
+// render is parser.render_subscription followed by the settings and
+// fingerprint passes of Providers.refresh.
+func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any, types map[string]map[string]any) (Output, Metadata, error) {
+	options, err := transform.ParseOptions(spec.Raw)
+	if err != nil {
+		return Output{}, Metadata{}, err
+	}
+	headers, err := transform.ReadHeaders(spec.Raw["headers"])
+	if err != nil {
+		return Output{}, Metadata{}, err
+	}
+	body, metadata, err := p.Fetcher.Fetch(ctx, options.URL, headers)
+	if err != nil {
+		return Output{}, Metadata{}, err
+	}
+	output, err := ParseBody(body, options, p.Log)
+	if err != nil {
+		return Output{}, Metadata{}, err
+	}
+	if output, err = transform.ApplyOutboundSettings(output, global, types); err != nil {
+		return Output{}, Metadata{}, err
+	}
+	output = transform.AssignFingerprints(output, p.Config.Fingerprints)
+	if len(output.Outbounds) == 0 {
+		return Output{}, Metadata{}, ErrEmptyProvider
+	}
+	return output, metadata, nil
+}
+
+// ErrNoLinks and ErrEmptyProvider match the Python ValueErrors.
+var (
+	ErrNoLinks       = errors.New("no supported proxy links found in subscription")
+	ErrEmptyProvider = errors.New("empty provider")
+)
+
+// ParseBody is the part of parser.generate_output after the fetch: decode,
+// extract and parse links, then transform tags and groups.
+func ParseBody(body string, options transform.Options, log Logger) (Output, error) {
+	decoded := links.DecodeBody(body)
+	if unsupported := links.CountUnsupported(decoded); unsupported > 0 && log != nil {
+		log("subscription_unsupported_entries", map[string]any{"count": unsupported})
+	}
+	found := links.ExtractLinks(decoded)
+	if len(found) == 0 {
+		return Output{}, ErrNoLinks
+	}
+	outbounds := make([]map[string]any, 0, len(found))
+	for _, link := range found {
+		outbound, err := links.ParseLink(link)
+		if err != nil {
+			return Output{}, err
+		}
+		outbounds = append(outbounds, outbound)
+	}
+	return transform.Transform(outbounds, options)
+}
+
+// Commit writes the pending snapshots that changed and makes them current.
+func (p *Providers) Commit(pending map[string]*Snapshot) error {
+	for prefix, snapshot := range pending {
+		if snapshot != p.Snapshots[prefix] {
+			if err := WriteSnapshot(p.StateDir, snapshot); err != nil {
+				return err
+			}
+		}
+	}
+	p.Snapshots = pending
+	return nil
+}
+
+// Bootstrap seeds a snapshot for every provider, or writes nothing: a partial
+// seed would start the core without a provider's outbounds.
+func Bootstrap(ctx context.Context, p *Providers) error {
+	pending, err := p.Refresh(ctx, nil, false, nil)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, spec := range p.Config.Subscriptions {
+		if pending[spec.Prefix] == nil {
+			missing = append(missing, spec.Prefix)
+		}
+	}
+	if len(missing) > 0 {
+		p.Log("bootstrap_failed", map[string]any{"missing": missing})
+		return fmt.Errorf("bootstrap: %d of %d providers failed", len(missing), len(p.Config.Subscriptions))
+	}
+	if err := p.Commit(pending); err != nil {
+		return err
+	}
+	prefixes := make([]string, 0, len(pending))
+	for prefix := range pending {
+		prefixes = append(prefixes, prefix)
+	}
+	sort.Strings(prefixes)
+	p.Log("bootstrap_completed", map[string]any{"providers": prefixes})
+	return nil
+}
+
+// errorKind names an error class for logs without its text, which can quote
+// URLs or credentials.
+func errorKind(err error) string {
+	for _, known := range []error{ErrFetchFailed, ErrHTTPStatus, ErrHWIDRejected, ErrBodyTooLarge,
+		ErrFetchDeadline, ErrNoLinks, ErrEmptyProvider} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+// seconds converts like Python's float arithmetic would allow: intervals up to
+// the largest float are valid there, so clamp instead of overflowing.
+func seconds(value float64) time.Duration {
+	if value*float64(time.Second) >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(value * float64(time.Second))
+}
+
+func unixSeconds(t time.Time) float64 {
+	return float64(t.UnixNano()) / 1e9
+}

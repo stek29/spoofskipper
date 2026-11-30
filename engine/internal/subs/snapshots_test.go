@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 )
 
@@ -22,7 +21,7 @@ func TestReadSpecs(t *testing.T) {
 	}
 	write(`{"subscriptions": [{"url": "x"}, {"prefix": "b"}]}`)
 	specs, err := ReadSpecs(dir)
-	if err != nil || !reflect.DeepEqual(specs, []Spec{{""}, {"b"}}) {
+	if err != nil || len(specs) != 2 || specs[0].Prefix != "" || specs[1].Prefix != "b" || specs[0].Raw["prefix"] != "" {
 		t.Fatalf("got %v %v", specs, err)
 	}
 	// Python: Providers.configured = bool(subscriptions).
@@ -64,7 +63,7 @@ func TestLoadAndMerge(t *testing.T) {
 	}
 	save("a", `{"outbounds": [{"tag": "x", "type": "vless", "server_port": 443}, {"tag": "shared", "type": "direct"}], "groups": {"g": ["x", "shared"]}}`)
 	save("b", `{"outbounds": [{"tag": "shared", "type": "direct"}, {"tag": "y", "type": "trojan"}], "groups": {"g": ["shared", "y"], "h": ["y"]}}`)
-	specs := []Spec{{"a"}, {"missing"}, {"b"}}
+	specs := []Spec{{Prefix: "a"}, {Prefix: "missing"}, {Prefix: "b"}}
 	outputs, err := LoadSnapshots(state, specs)
 	if err != nil || len(outputs) != 2 {
 		t.Fatalf("load: %v %v", outputs, err)

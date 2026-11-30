@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package subs reads provider specs and last-good snapshots in the Python
-// manager's on-disk format and merges them for rendering.
-//
-// Phase 0 only reads: fetching, parsing links and scheduling come in phase 1.
+// Package subs fetches subscriptions, keeps each provider's last-good
+// snapshot in the Python manager's on-disk format, and merges them for
+// rendering. Link parsing and tag transforms live in the links and transform
+// subpackages.
 package subs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,61 +15,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
-
-// SpecsFile is the private subscription list in the config directory.
-const SpecsFile = "local-subs-config.json"
-
-// Spec is the part of one subscription entry phase 0 needs.
-type Spec struct {
-	Prefix string `json:"prefix"`
-}
-
-// ReadSpecs returns the configured subscriptions in order, or nil when there
-// are none: the specs file is absent or lists no subscriptions. Like the
-// Python manager, no providers means the config directory renders as is.
-func ReadSpecs(configDir string) ([]Spec, error) {
-	data, err := os.ReadFile(filepath.Join(configDir, SpecsFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var document struct {
-		Subscriptions []map[string]any `json:"subscriptions"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		return nil, errors.New("invalid subscription specs") // never echo private content
-	}
-	if document.Subscriptions == nil {
-		return nil, errors.New("subscriptions must be a list of objects")
-	}
-	specs := make([]Spec, 0, len(document.Subscriptions))
-	seen := map[string]bool{}
-	for _, entry := range document.Subscriptions {
-		if entry == nil {
-			return nil, errors.New("subscriptions must be a list of objects")
-		}
-		prefix := "" // the sing-subs default
-		if value, ok := entry["prefix"]; ok {
-			s, ok := value.(string)
-			if !ok {
-				return nil, errors.New("provider prefixes must be unique strings")
-			}
-			prefix = s
-		}
-		if seen[prefix] {
-			return nil, errors.New("provider prefixes must be unique strings")
-		}
-		seen[prefix] = true
-		specs = append(specs, Spec{Prefix: prefix})
-	}
-	if len(specs) == 0 {
-		return nil, nil
-	}
-	return specs, nil
-}
 
 // SnapshotPath is where the Python manager keeps a provider's snapshot.
 func SnapshotPath(stateDir, prefix string) string {
@@ -77,32 +26,60 @@ func SnapshotPath(stateDir, prefix string) string {
 }
 
 // Output is one provider's (or the merged) subscription output.
-type Output struct {
-	Outbounds []map[string]any    `json:"outbounds"`
-	Groups    map[string][]string `json:"groups"`
+type Output = transform.Output
+
+// Snapshot is a provider's last-good output, in the Python manager's format.
+type Snapshot struct {
+	Provider  string  `json:"provider"`
+	FetchedAt float64 `json:"fetched_at"`
+	Output    Output  `json:"output"`
+	// ProfileRefreshSeconds is the advertised refresh interval, if any.
+	ProfileRefreshSeconds float64 `json:"profile_refresh_seconds,omitempty"`
 }
 
-type snapshot struct {
-	Provider string `json:"provider"`
-	Output   Output `json:"output"`
+// ReadSnapshot returns the provider's snapshot, or nil when it has none.
+// Numbers stay json.Number, so duplicate detection and rendering never round.
+func ReadSnapshot(stateDir, prefix string) (*Snapshot, error) {
+	data, err := os.ReadFile(SnapshotPath(stateDir, prefix))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var s Snapshot
+	if err := decoder.Decode(&s); err != nil || s.Provider != prefix || len(s.Output.Outbounds) == 0 {
+		return nil, fmt.Errorf("invalid provider snapshot for %q", prefix)
+	}
+	return &s, nil
+}
+
+// WriteSnapshot stores a snapshot atomically, formatted like state.write_json
+// (two-space indent, non-ASCII kept, trailing newline).
+func WriteSnapshot(stateDir string, s *Snapshot) error {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(s); err != nil {
+		return err
+	}
+	return atomicWrite(SnapshotPath(stateDir, s.Provider), buffer.Bytes())
 }
 
 // LoadSnapshots reads the last-good output of every spec that has one.
 func LoadSnapshots(stateDir string, specs []Spec) (map[string]Output, error) {
 	outputs := map[string]Output{}
 	for _, spec := range specs {
-		data, err := os.ReadFile(SnapshotPath(stateDir, spec.Prefix))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		s, err := ReadSnapshot(stateDir, spec.Prefix)
 		if err != nil {
 			return nil, err
 		}
-		var s snapshot
-		if err := json.Unmarshal(data, &s); err != nil || s.Provider != spec.Prefix || len(s.Output.Outbounds) == 0 {
-			return nil, fmt.Errorf("invalid provider snapshot for %q", spec.Prefix)
+		if s != nil {
+			outputs[spec.Prefix] = s.Output
 		}
-		outputs[spec.Prefix] = s.Output
 	}
 	return outputs, nil
 }

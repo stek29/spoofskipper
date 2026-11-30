@@ -28,6 +28,7 @@ commands:
   render   print the rendered sing-box configuration (contains secrets)
   check    render and build the configuration without starting it
   run      render and run sing-box until SIGINT/SIGTERM (no manager yet)
+  subs     refresh | bootstrap | parse: provider snapshots (see subs -h)
   version  print versions
 `
 
@@ -44,6 +45,8 @@ func main() {
 		err = cmdCheck(args)
 	case "run":
 		err = cmdRun(args)
+	case "subs":
+		err = cmdSubs(args)
 	case "version":
 		fmt.Println("spoofskipper (sing-box " + engine.Version() + ")")
 	default:
