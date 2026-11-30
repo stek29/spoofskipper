@@ -1,13 +1,56 @@
 # spoofskipper engine
 
-A single Go binary that will replace the Python outbound manager and the
-separate sing-box process: it embeds sing-box as a library (no fork yet) and
-renders the same Jsonnet configuration with go-jsonnet.
+A single Go binary that embeds upstream sing-box and runs the outbound
+manager. It renders the existing Jsonnet configuration with go-jsonnet.
 
 This directory is a separate Go module licensed **GPL-3.0-or-later** (see
 `LICENSE`), because it links sing-box. The rest of the repository stays MIT.
 
-## Status: phase 1
+## Manager
+
+`spoofskipper serve` reads configuration from `/config` and stores state
+under `/data`. Use `-config-dir` and `-state-dir` to change those paths.
+It starts from the saved configuration when available. It checks a
+candidate before recreating the core, preserves selector choices and
+URLTest history across recreation, and restores the previous core if
+activation fails. The activation marker supports recovery on restart.
+The manager runs policy and scheduled probes through in-process outbound
+dialers and stores measurement state under `/data`.
+
+The Unix control socket defaults to `/data/manager.sock`, or
+`manager.sock` under the configured state directory. Commands are queued
+and their results appear in status and logs.
+
+- `spoofskipper ctl reload` rereads configuration and saved snapshots without
+  fetching subscriptions. `SIGHUP` requests the same operation.
+- `spoofskipper ctl refresh` forces a subscription refresh. `SIGUSR1`
+  requests the same operation.
+- `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
+  in `local-manager.json` enables the optional HTTP dashboard.
+
+The service emits JSON events with redacted errors and suppresses core
+logs by default. `serve -diagnostics` can expose configuration values in
+logs and errors. The service bounds each render and allows only one
+Jsonnet evaluation in flight, even if a timed-out evaluation is still
+running.
+
+Managed TUN inbounds use the `system` stack. The removed `gso` option is
+stripped because sing-box 1.14 rejects it.
+
+Subscription refresh and uplink checks use the core's dedicated
+`__spoofskipper_uplink` direct outbound. During Linux bootstrap, before the
+core is available, the fetcher binds to the main table's default
+interface. The downstream router still chooses the WAN. Configured
+provider headers are preserved on same-origin redirects. Redirects to
+other origins are rejected, and fetches ignore proxy environment variables.
+
+The engine uses the existing measurement-file schema and retains compatible
+evidence. Parser output changes can reset an outbound's history at cutover.
+Upstream URLTest exposes its current choice without a synchronized snapshot;
+this limitation remains until the later fork phase. Managed selector writes
+use the stock selector API.
+
+## Other commands
 
 - `spoofskipper render`: renders `sing.jsonnet` from `-config-dir` (default
   `/config`) with the merged provider snapshots from `-state-dir` (default
@@ -15,8 +58,8 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
   contains credentials.
 - `spoofskipper check`: render, then build the sing-box instance without
   starting it (`sing-box check`).
-- `spoofskipper run`: render and run sing-box until SIGINT/SIGTERM. No
-  manager, refresh or probes yet; for experiments only.
+- `spoofskipper run`: render and run the core until SIGINT/SIGTERM in
+  unmanaged mode.
 - `spoofskipper subs refresh`: fetch every provider in
   `local-subs-config.json` and write the snapshots that succeeded to
   `-state-dir`/providers; failed providers keep their last good snapshot.
@@ -26,10 +69,11 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
   `P` and print the result (contains credentials; for parity checks).
 - `warpgen`: unchanged, moved here from the repository root.
 
-Errors from Jsonnet and sing-box, Jsonnet `std.trace` output and sing-box
-`debug`/`trace` logs (capped at `info`) are suppressed unless `-diagnostics`
-is given, because they can quote private values. Relative paths in the core
-configuration resolve against `-config-dir`, and a render is bounded at 60 s.
+The render, check, and run commands redact Jsonnet and sing-box errors
+and suppress Jsonnet `std.trace` output by default. The unmanaged run
+command caps core logs at `info` unless `-diagnostics` is set. Relative paths
+in the core configuration resolve against `-config-dir`, and a render is
+bounded at 60 seconds.
 
 The subscription parser uses podkop-engine's `sharelink` to decode VLESS,
 Trojan, Shadowsocks, VMess, SOCKS, HTTP(S), Hysteria 1 and 2, TUIC, AnyTLS
@@ -43,12 +87,34 @@ outbound JSON can differ. The provider log records only warning counts.
 Regexes use Go's
 `regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
 lookarounds and backreferences are not supported. Templates support `{field}`
-only. The fetch does not honour proxy environment variables and is not yet
-bound to an interface.
+only. Standalone `subs` commands fetch directly using the host's default
+routing.
 
 Compared with the Python render, the Go render leaves out the loopback probe
 inbound and its routes, the revision outbound and the injected loopback Clash
-API; in-process control will not need them.
+API. The manager controls the core in process.
+
+## Container image
+
+The release workflow builds `ghcr.io/stek29/spoofskipper/engine` for Linux
+amd64 and arm64. Its tag uses
+`${REVISION_SINGBOX}-${REVISION_ALPINE_IMAGE}-${VERSION_ENGINE}` from the
+repository's `.env`. The image contains the static Go binary and CA
+certificates. It starts `serve` by default, uses the existing `/config` and
+`/data` mount points, and provides `/reload` and `/refresh` as control socket
+clients. A TUN deployment still needs the container's existing network
+access and permissions.
+
+Build and check the image locally from `engine/`.
+
+```sh
+docker build -t spoofskipper-engine:local .
+docker run --rm --network none spoofskipper-engine:local version
+```
+
+Phase 2 prepares this image for the rasputin cutover. The existing
+`sing-box` image remains available for rollback. Production cutover
+requires separate approval.
 
 ## Build and test
 

@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strconv"
+
+	"github.com/sagernet/sing-box/adapter"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/protocol/group"
+	M "github.com/sagernet/sing/common/metadata"
+)
+
+const UplinkTag = "__spoofskipper_uplink"
+
+// Selections returns each group's current TCP choice, used for HTTP probe path identity.
+func (i *Instance) Selections() map[string]string {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	choices := make(map[string]string)
+	if i.ctx.Err() != nil {
+		return choices
+	}
+	for _, ob := range i.box.Outbound().Outbounds() {
+		if s, ok := ob.(adapter.OutboundGroup); ok {
+			if selected := s.Selected("tcp"); selected != nil {
+				choices[s.Tag()] = selected.Tag()
+			}
+		}
+	}
+	return choices
+}
+
+func (i *Instance) Select(selector, target string) error {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	if err := i.ctx.Err(); err != nil {
+		return err
+	}
+	ob, _ := i.box.Outbound().Outbound(selector)
+	s, ok := ob.(*group.Selector)
+	if !ok {
+		return errors.New("selector unavailable")
+	}
+	if !s.SelectOutbound(target) {
+		return errors.New("target is not a member of the selector")
+	}
+	return nil
+}
+
+func (i *Instance) DialContext(ctx context.Context, tag, network, address string) (net.Conn, error) {
+	return i.dial(ctx, tag, network, address, false)
+}
+
+func (i *Instance) DialUplink(ctx context.Context, network, address string) (net.Conn, error) {
+	return i.dial(ctx, UplinkTag, network, address, true)
+}
+
+func (i *Instance) dial(ctx context.Context, tag, network, address string, directOnly bool) (net.Conn, error) {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	if err := i.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ob, ok := i.box.Outbound().Outbound(tag)
+	if !ok || (directOnly && ob.Type() != C.TypeDirect) {
+		return nil, errors.New("outbound unavailable")
+	}
+	host, portText, err := net.SplitHostPort(address)
+	port, portErr := strconv.ParseUint(portText, 10, 16)
+	if err != nil || host == "" || portErr != nil || port == 0 {
+		return nil, errors.New("invalid dial address")
+	}
+	// Wake outstanding dials before Close takes the write lock.
+	dialCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(i.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	conn, err := ob.DialContext(dialCtx, network, M.ParseSocksaddr(address))
+	if err != nil {
+		return nil, coreError(i.ctx, err, "core dial failed")
+	}
+	return conn, nil
+}

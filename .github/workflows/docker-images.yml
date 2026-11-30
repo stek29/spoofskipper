@@ -36,6 +36,11 @@ jobs:
             context: ./sing-box
             revision_var: REVISION_SINGBOX
             version_var: VERSION_SINGBOX
+          - image: engine
+            context: ./engine
+            revision_var: REVISION_SINGBOX
+            version_var: VERSION_ENGINE
+            base_ver: REVISION_ALPINE_IMAGE
           - image: unbound
             context: ./unbound
             revision_var: REVISION_UNBOUND
@@ -66,6 +71,11 @@ jobs:
             tag+="-$base"
           fi
           tag+="-$version"
+
+          if [[ "$VERSION_VAR" == VERSION_ENGINE ]]; then
+            go_version=$(awk '$1 == "go" {print $2; exit}' engine/go.mod)
+            echo "go_version=${go_version:?Missing Go version}" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "revision=$revision"
@@ -102,6 +112,16 @@ jobs:
           IMAGE_VERSION: ${{ steps.image.outputs.version }}
           MATRIX_IMAGE: ${{ matrix.image }}
 
+      - uses: actions/setup-go@v7
+        if: matrix.image == 'engine' && steps.registry.outputs.exists == 'false'
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Verify engine before publication
+        if: matrix.image == 'engine' && steps.registry.outputs.exists == 'false'
+        run: make -C engine vet test
+
       - name: Set up QEMU
         if: steps.registry.outputs.exists == 'false'
         uses: docker/setup-qemu-action@v4
@@ -120,6 +140,7 @@ jobs:
           build-args: |
             REVISION=${{ steps.image.outputs.revision }}
             BASE_VER=${{ steps.image.outputs.base }}
+            ${{ matrix.image == 'engine' && format('GO_VERSION={0}', steps.image.outputs.go_version) || '' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ matrix.image }}:${{ steps.image.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.image }}

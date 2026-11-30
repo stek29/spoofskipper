@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package engine is the only package that imports sing-box. Everything else
-// in this module talks to the embedded core through it, so upstream API
-// changes stay in one place.
+// Package engine manages the embedded sing-box instance and its services.
 package engine
 
 import (
@@ -14,6 +12,7 @@ import (
 	"sync"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
@@ -45,17 +44,52 @@ func BaseContext(parent context.Context) context.Context {
 	return include.Context(service.ContextWith(parent, deprecated.NewStderrManager(log.StdLogger())))
 }
 
+type privateRuntimeKey struct{}
+
+// RuntimeContext is shared by a manager's successive core instances. Every
+// instance gets its own service registry and reuses the URL test history.
+func RuntimeContext(parent context.Context, diagnostics bool) context.Context {
+	ctx := service.ExtendContext(parent)
+	if diagnostics {
+		ctx = BaseContext(ctx)
+	} else {
+		ctx = include.Context(service.ContextWith[deprecated.Manager](ctx, nil))
+		ctx = context.WithValue(ctx, privateRuntimeKey{}, true)
+	}
+	return service.ContextWithPtr(ctx, urltest.NewHistoryStorage())
+}
+
+func privateRuntime(ctx context.Context) bool { return ctx.Value(privateRuntimeKey{}) == true }
+
+func coreError(ctx context.Context, err error, message string) error {
+	if err == nil || !privateRuntime(ctx) {
+		return err
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return errors.New(message)
+}
+
+func newBox(ctx context.Context, options option.Options) (*box.Box, error) {
+	if privateRuntime(ctx) {
+		options.Log = &option.LogOptions{Disabled: true}
+	}
+	return box.New(box.Options{Context: ctx, Options: options})
+}
+
 // WithBasePath makes the core resolve relative file paths (local rule-sets,
 // cache file, Clash UI) against dir instead of the working directory.
 func WithBasePath(parent context.Context, dir string) context.Context {
 	return filemanager.WithDefault(parent, dir, "", os.Getuid(), os.Getgid())
 }
 
-// Parse decodes a rendered configuration into sing-box options. Errors are
-// returned as sing-box reports them; callers decide whether they may be
-// logged, since option errors can quote values.
+// Parse decodes the rendered configuration. Private runtimes redact option errors.
 func Parse(ctx context.Context, raw []byte) (option.Options, error) {
-	return json.UnmarshalExtendedContext[option.Options](ctx, raw)
+	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, raw)
+	return opts, coreError(ctx, err, "invalid core configuration")
 }
 
 // LimitLogLevel raises a trace or debug core log level to info and reports
@@ -79,11 +113,11 @@ func LimitLogLevel(options *option.Options) bool {
 func Check(ctx context.Context, options option.Options) error {
 	ctx, cancel := context.WithCancel(service.ExtendContext(ctx))
 	defer cancel()
-	instance, err := box.New(box.Options{Context: ctx, Options: options})
+	instance, err := newBox(ctx, options)
 	if err != nil {
-		return err
+		return coreError(ctx, err, "core configuration check failed")
 	}
-	return instance.Close()
+	return coreError(ctx, instance.Close(), "core check cleanup failed")
 }
 
 // Instance is one running sing-box box.
@@ -91,6 +125,7 @@ type Instance struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	box    *box.Box
+	access sync.RWMutex
 	once   sync.Once
 	err    error
 }
@@ -100,10 +135,10 @@ type Instance struct {
 // partially started instance is closed and the error wraps context.Canceled.
 func Start(parent context.Context, options option.Options) (*Instance, error) {
 	ctx, cancel := context.WithCancel(service.ExtendContext(parent))
-	instance, err := box.New(box.Options{Context: ctx, Options: options})
+	instance, err := newBox(ctx, options)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("create: %w", err)
+		return nil, coreError(ctx, fmt.Errorf("create: %w", err), "core creation failed")
 	}
 	err = parent.Err()
 	if err == nil {
@@ -115,7 +150,7 @@ func Start(parent context.Context, options option.Options) (*Instance, error) {
 	if err != nil {
 		closeErr := instance.Close()
 		cancel()
-		return nil, errors.Join(fmt.Errorf("start: %w", err), closeErr)
+		return nil, coreError(ctx, errors.Join(fmt.Errorf("start: %w", err), closeErr), "core start failed")
 	}
 	return &Instance{ctx: ctx, cancel: cancel, box: instance}, nil
 }
@@ -127,7 +162,9 @@ func (i *Instance) Context() context.Context { return i.ctx }
 func (i *Instance) Close() error {
 	i.once.Do(func() {
 		i.cancel()
-		i.err = i.box.Close()
+		i.access.Lock()
+		defer i.access.Unlock()
+		i.err = coreError(i.ctx, i.box.Close(), "core shutdown failed")
 	})
 	return i.err
 }

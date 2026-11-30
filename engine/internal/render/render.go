@@ -41,6 +41,22 @@ const Timeout = 60 * time.Second
 // ErrRenderTimeout reports an evaluation that exceeded Timeout.
 var ErrRenderTimeout = errors.New("jsonnet render timed out")
 
+var ErrRenderBusy = errors.New("previous jsonnet render is still running")
+
+var evaluation struct {
+	sync.Mutex
+	running    bool
+	stuck      bool
+	generation uint64
+}
+
+// RenderState lets the status page report a timed-out VM that is still running.
+func RenderState() (running, stuck bool) {
+	evaluation.Lock()
+	defer evaluation.Unlock()
+	return evaluation.running, evaluation.stuck
+}
+
 // Config is a rendered sing-box configuration as a generic JSON tree. Numbers
 // are kept as json.Number so nothing is rounded before sing-box parses them.
 type Config = map[string]any
@@ -80,6 +96,9 @@ func Render(ctx context.Context, in Input) (Config, error) {
 // when ctx is cancelled or Timeout passes; go-jsonnet cannot be interrupted,
 // so the abandoned evaluation finishes in the background and is discarded.
 func Evaluate(ctx context.Context, in Input) (Config, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	template, err := filepath.Abs(in.Template)
 	if err != nil {
 		return nil, err
@@ -105,21 +124,43 @@ func Evaluate(ctx context.Context, in Input) (Config, error) {
 	}
 	vm.Importer(importer)
 	vm.ExtCode(SubscriptionsExtVar, string(extCode))
+	vm.ExtVar("config_dir", filepath.Dir(template))
 	type result struct {
 		output string
 		err    error
 	}
 	done := make(chan result, 1)
+	evaluation.Lock()
+	if evaluation.running {
+		evaluation.Unlock()
+		return nil, ErrRenderBusy
+	}
+	evaluation.running = true
+	evaluation.generation++
+	generation := evaluation.generation
+	evaluation.Unlock()
 	go func() {
 		output, err := vm.EvaluateFile(template)
+		evaluation.Lock()
+		evaluation.running, evaluation.stuck = false, false
+		evaluation.Unlock()
 		done <- result{output, err}
 	}()
+	markStuck := func() {
+		evaluation.Lock()
+		if evaluation.generation == generation {
+			evaluation.stuck = evaluation.running
+		}
+		evaluation.Unlock()
+	}
 	timer := time.NewTimer(Timeout)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		markStuck()
 		return nil, ctx.Err()
 	case <-timer.C:
+		markStuck()
 		return nil, ErrRenderTimeout
 	case r := <-done:
 		if r.err != nil {
