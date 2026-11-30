@@ -156,12 +156,8 @@ func AssignFingerprints(out Output, pool []string) Output {
 	}
 	outbounds := make([]map[string]any, 0, len(out.Outbounds))
 	for _, outbound := range out.Outbounds {
-		if tls, ok := outbound["tls"].(map[string]any); ok && truthy(tls["enabled"]) {
-			tag := ""
-			if raw, present := outbound["tag"]; present {
-				// Tags from Transform are strings, for which pyStr cannot fail.
-				tag, _ = pyStr(raw)
-			}
+		if tls, ok := outbound["tls"].(map[string]any); ok && tls["enabled"] == true {
+			tag, _ := outbound["tag"].(string)
 			sum := sha256.Sum256([]byte(tag))
 			index := binary.BigEndian.Uint32(sum[:4]) % uint32(len(pool))
 			tls = maps.Clone(tls)

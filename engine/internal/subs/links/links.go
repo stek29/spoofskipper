@@ -12,9 +12,8 @@ import (
 type queryLookup func(key string) (string, bool)
 
 // ParseLink parses one share link into a sing-box outbound. Values are string,
-// bool, int, []any and map[string]any. A vmess link passes some JSON values
-// through untyped, so it can also yield nil and json.Number (floats, and
-// integers beyond int). Errors never contain any part of the link.
+// bool, int, []any and map[string]any. Errors never contain any part of the
+// link.
 func ParseLink(link string) (map[string]any, error) {
 	var kind string
 	var parse func(string) (map[string]any, error)
@@ -42,21 +41,17 @@ func ParseLink(link string) (map[string]any, error) {
 }
 
 // parseAuthority fills the fields vless, trojan and hysteria2 share.
-func parseAuthority(link, kind, secretKey string) (parsedURL, map[string]any, error) {
-	u, err := urlParse(link)
-	if err != nil {
-		return u, nil, err
-	}
-	port, err := u.portOr443()
+func parseAuthority(link, kind, secretKey string) (shareURL, map[string]any, error) {
+	u, err := parseShareURL(link)
 	if err != nil {
 		return u, nil, err
 	}
 	return u, map[string]any{
 		"type":        kind,
-		"tag":         unquote(u.fragment),
-		"server":      u.hostname(),
-		"server_port": port,
-		secretKey:     u.username(),
+		"tag":         unescape(u.fragment),
+		"server":      u.host,
+		"server_port": u.port,
+		secretKey:     u.user,
 	}, nil
 }
 
@@ -84,7 +79,7 @@ func applyTLS(outbound map[string]any, query queryLookup, security string) {
 	outbound["tls"] = tls
 }
 
-// applyTransport is build_transport. Unknown types, xhttp among them, are kept.
+// applyTransport adds the transport; unknown types, xhttp among them, are kept.
 func applyTransport(outbound map[string]any, query queryLookup) {
 	network, ok := query("type")
 	if !ok || network == "tcp" {
@@ -107,7 +102,7 @@ func applyTransport(outbound map[string]any, query queryLookup) {
 		if hasHost {
 			hosts := []any{} // may stay empty, and must encode as []
 			for item := range strings.SplitSeq(host, ",") {
-				if item = strip(item); item != "" {
+				if item = strings.TrimSpace(item); item != "" {
 					hosts = append(hosts, item)
 				}
 			}
@@ -154,10 +149,10 @@ func parseTrojan(link string) (map[string]any, error) {
 	return outbound, nil
 }
 
-// shadowsocksCredentials is decode_ss_userinfo. The plain "method:password"
+// shadowsocksCredentials reads base64 or plain "method:password". The plain
 // form is not percent-decoded.
 func shadowsocksCredentials(value string) (method, password string, err error) {
-	if decoded, ok := tryDecodeBase64(value); ok {
+	if decoded, ok := decodeBase64(value); ok {
 		if method, password, ok = strings.Cut(decoded, ":"); ok {
 			return method, password, nil
 		}
@@ -178,7 +173,7 @@ func parseShadowsocks(link string) (map[string]any, error) {
 	if at >= 0 {
 		userinfo, hostPort = rest[:at], rest[at+1:]
 	} else {
-		decoded, ok := tryDecodeBase64(rest)
+		decoded, ok := decodeBase64(rest)
 		at = strings.LastIndexByte(decoded, '@')
 		if !ok || at < 0 {
 			return nil, errors.New("invalid shadowsocks URI")
@@ -189,19 +184,15 @@ func parseShadowsocks(link string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := urlParse("//" + hostPort)
-	if err != nil {
-		return nil, err
-	}
-	port, err := u.portOr443()
+	u, err := parseShareURL("//" + hostPort)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"type":        "shadowsocks",
-		"tag":         unquote(rawTag),
-		"server":      u.hostname(),
-		"server_port": port,
+		"tag":         unescape(rawTag),
+		"server":      u.host,
+		"server_port": u.port,
 		"method":      method,
 		"password":    password,
 		"network":     "tcp",

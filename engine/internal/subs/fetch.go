@@ -104,27 +104,10 @@ func (f Fetcher) Fetch(ctx context.Context, url string, headers map[string]strin
 	return DecodeFetched(body), metadata, nil
 }
 
-// DecodeFetched turns a response body into text like fetch_url's
-// decode("utf-8", errors="replace").strip(). Invalid byte runs become one
-// U+FFFD here; Python may emit one per maximal subpart, which only matters
-// for bodies that are not UTF-8.
+// DecodeFetched turns a response body into trimmed text, replacing invalid
+// UTF-8.
 func DecodeFetched(body []byte) string {
-	return PyStrip(strings.ToValidUTF8(string(body), string(utf8.RuneError)))
+	return strings.TrimSpace(strings.ToValidUTF8(string(body), string(utf8.RuneError)))
 }
 
 const maxFloat = 1.7976931348623157e308
-
-// PyStrip trims what Python's str.strip() treats as whitespace, which
-// includes the ASCII separators U+001C–U+001F that unicode.IsSpace does not.
-func PyStrip(s string) string {
-	return strings.TrimFunc(s, isPySpace)
-}
-
-func isPySpace(r rune) bool {
-	switch {
-	case r >= 0x09 && r <= 0x0d, r >= 0x1c && r <= 0x20, r == 0x85, r == 0xa0, r == 0x1680,
-		r >= 0x2000 && r <= 0x200a, r == 0x2028, r == 0x2029, r == 0x202f, r == 0x205f, r == 0x3000:
-		return true
-	}
-	return false
-}

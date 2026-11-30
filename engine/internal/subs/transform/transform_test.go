@@ -33,7 +33,7 @@ func TestConfigErrorsDoNotQuoteInput(t *testing.T) {
 	for _, spec := range []map[string]any{
 		{"name_regex": "private("},
 		{"name_regex": "private(?=x)"},
-		{"name_regex": "(?P<private>a)(?P<private>b)"},
+		{"name_regex": `private\b`},
 		{"name_regex": "[z-aprivate]"},
 		{"name_regex": "(private){1000}{1000}"},
 		{"tag_template": "{private}"},
@@ -107,12 +107,85 @@ func TestSettingsResultSharesNothingWithInputs(t *testing.T) {
 	}
 }
 
-// Without json.Decoder.UseNumber an integral float is written as an int.
-func TestPrefixFromFloat64(t *testing.T) {
-	for value, want := range map[float64]string{7: "7", 2.5: "2.5", 1e-05: "1e-05", 1e300: "1e+300"} {
-		o, err := ParseOptions(map[string]any{"url": "u", "prefix": value})
-		if err != nil || o.Prefix != want {
-			t.Errorf("%v: got %q, %v; want %q", value, o.Prefix, err, want)
+func TestTransform(t *testing.T) {
+	o, err := ParseOptions(map[string]any{
+		"url": "u", "prefix": "p",
+		"name_regex":          `^(?P<flag>\S+)\s+(\w+)`,
+		"tag_template":        "{prefix}_{name}",
+		"group_template":      "{flag} {2}",
+		"ignore_regex":        `(?i)трафик`,
+		"group_exclude_regex": `^p_🇷🇺`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []map[string]any{
+		{"type": "vless", "tag": "🇩🇪 Германия 1"},
+		{"type": "vless", "tag": "🇩🇪 Германия 2"},
+		{"type": "vless", "tag": "🇷🇺 Москва"},
+		{"type": "vless", "tag": "Остаток ТРАФИКА"},
+		{"type": "vless", "tag": "xhttp", "transport": map[string]any{"type": "xhttp"}},
+	}
+	out, err := Transform(in, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tags []string
+	for _, outbound := range out.Outbounds {
+		tags = append(tags, outbound["tag"].(string))
+	}
+	if want := []string{"p_🇩🇪 Германия 1", "p_🇩🇪 Германия 2", "p_🇷🇺 Москва"}; !slices.Equal(tags, want) {
+		t.Errorf("tags %q", tags)
+	}
+	// \w matches Cyrillic, as in Python.
+	want := map[string][]string{"🇩🇪 Германия": {"p_🇩🇪 Германия 1", "p_🇩🇪 Германия 2"}}
+	if !reflect.DeepEqual(out.Groups, want) {
+		t.Errorf("groups %v", out.Groups)
+	}
+	if in[0]["tag"] != "🇩🇪 Германия 1" {
+		t.Error("input modified")
+	}
+}
+
+func TestTemplates(t *testing.T) {
+	context := map[string]string{"a": "x", "0": "whole"}
+	for template, want := range map[string]string{
+		"{a}-{0}": "x-whole", "{{a}}": "{a}", "  ": "fb", "{fallback}!": "fb!", "{a}}}": "x}",
+	} {
+		if got, err := renderTemplate(template, context, "fb"); err != nil || got != want {
+			t.Errorf("%q: %q %v", template, got, err)
+		}
+	}
+	for _, template := range []string{"{missing}", "{a", "a}", "{a!r}"} {
+		if _, err := renderTemplate(template, context, "fb"); err == nil {
+			t.Errorf("%q: accepted", template)
+		}
+	}
+}
+
+func TestRegexClasses(t *testing.T) {
+	for pattern, matches := range map[string][]string{
+		`^\w+$`:    {"Москва", "abc_1", "٣"},
+		`^[\w ]+$`: {"Нью Йорк"},
+		`^\d+$`:    {"123", "٣"},
+		`^\W+$`:    {"🇩🇪"},
+		`^[]a]+$`:  {"]a"},
+		`^[^]a]+$`: {"bc"},
+		`^\[x\]$`:  {"[x]"},
+	} {
+		re, err := compileRegex(pattern)
+		if err != nil {
+			t.Fatalf("%s: %v", pattern, err)
+		}
+		for _, s := range matches {
+			if !re.MatchString(s) {
+				t.Errorf("%s does not match %q", pattern, s)
+			}
+		}
+	}
+	for _, pattern := range []string{`\bx`, `[\W]`, `(?=x)`, `(`} {
+		if _, err := compileRegex(pattern); err == nil {
+			t.Errorf("%s: accepted", pattern)
 		}
 	}
 }

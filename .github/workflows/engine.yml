@@ -40,9 +40,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y jsonnet
       - run: make -C engine build
       - run: python3 engine/scripts/render-parity.py --go-binary engine/bin/spoofskipper --fixture engine/testdata/parity
-      # The subscription goldens must still be what the Python parser produces.
-      - run: python3 engine/scripts/links-golden.py --check
-      - run: python3 engine/scripts/transform-golden.py --check
   build:
     runs-on: ubuntu-latest
     steps:

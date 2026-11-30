@@ -16,10 +16,8 @@ type Output struct {
 }
 
 // Transform renames, filters and groups parsed outbounds. The input maps are
-// not modified; group members keep input order.
-//
-// Every outbound needs a string tag and a type. Python would also pass through
-// other tags in some configurations; here they are errors.
+// not modified; group members keep input order. Every outbound needs a string
+// tag and type.
 func Transform(outbounds []map[string]any, o Options) (Output, error) {
 	out := Output{Outbounds: []map[string]any{}, Groups: map[string][]string{}}
 	for i, source := range outbounds {
@@ -30,64 +28,34 @@ func Transform(outbounds []map[string]any, o Options) (Output, error) {
 		if !ok {
 			return fail(errors.New("tag must be a string"))
 		}
-		captures, err := matchNameParts(tag, o.NameRegex)
-		if err != nil {
-			return fail(err)
-		}
-		rawType, ok := source["type"]
+		kind, ok := source["type"].(string)
 		if !ok {
-			return fail(errors.New("missing type"))
-		}
-		kind, err := pyStr(rawType)
-		if err != nil {
-			return fail(fmt.Errorf("type: %w", err))
+			return fail(errors.New("type must be a string"))
 		}
 		context := map[string]string{"prefix": o.Prefix, "type": kind, "name": tag}
-		maps.Copy(context, captures)
+		maps.Copy(context, matchNameParts(tag, o.NameRegex))
 
 		outbound := maps.Clone(source)
 		newTag := tag
 		if o.TagTemplate != "" {
+			var err error
 			if newTag, err = renderTemplate(o.TagTemplate, context, tag); err != nil {
 				return fail(err)
 			}
 			outbound["tag"] = newTag
 		}
-
-		if o.IgnoreRegex != nil {
-			ignored, err := o.IgnoreRegex.search(newTag)
-			if err != nil {
-				return fail(err)
-			}
-			if ignored {
-				continue
-			}
-		}
-
-		if transport, ok := outbound["transport"].(map[string]any); ok {
-			switch kind := transport["type"].(type) {
-			case string:
-				if slices.Contains(o.ExcludeTransportTypes, kind) {
-					continue
-				}
-			case map[string]any, []any:
-				return fail(errors.New("transport type must be a scalar"))
-			}
-		}
-
-		out.Outbounds = append(out.Outbounds, outbound)
-
-		if o.GroupTemplate == "" {
+		if o.IgnoreRegex != nil && o.IgnoreRegex.MatchString(newTag) {
 			continue
 		}
-		if o.GroupExcludeRegex != nil {
-			excluded, err := o.GroupExcludeRegex.search(newTag)
-			if err != nil {
-				return fail(err)
-			}
-			if excluded {
+		if transport, ok := outbound["transport"].(map[string]any); ok {
+			if kind, ok := transport["type"].(string); ok && slices.Contains(o.ExcludeTransportTypes, kind) {
 				continue
 			}
+		}
+		out.Outbounds = append(out.Outbounds, outbound)
+
+		if o.GroupTemplate == "" || o.GroupExcludeRegex != nil && o.GroupExcludeRegex.MatchString(newTag) {
+			continue
 		}
 		group, err := renderTemplate(o.GroupTemplate, context, o.GroupFallback)
 		if err != nil {
