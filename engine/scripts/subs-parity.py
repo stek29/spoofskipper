@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compare the Go subscription parser with the Python manager's on real bodies.
 
-Each provider's body is fetched once (Python's fetch_url, so the same headers
-are sent) or read from --bodies DIR/<prefix>.txt, then rendered by both sides:
+Each provider's body is fetched once (Python's fetch_url, with redirects limited
+to the same origin) or read from --bodies DIR/<prefix>.txt, then rendered by both sides:
 Python's render_subscription + outbound settings + fingerprints, and
 `spoofskipper subs parse`. Bodies are kept in memory only.
 
@@ -18,7 +18,10 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
+from urllib import request
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'sing-box' / 'manager'))
@@ -26,6 +29,33 @@ sys.path.insert(0, str(REPO / 'sing-box' / 'manager'))
 from spoofskipper_manager import parser  # noqa: E402
 
 SPECS = 'local-subs-config.json'
+
+
+def origin(url):
+    parts = urlsplit(url)
+    port = parts.port
+    if port is None:
+        port = {'http': 80, 'https': 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+class SameOriginRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if origin(req.full_url) != origin(newurl):
+            fp.close()
+            raise ValueError('cross-origin subscription redirect')
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # Preserve explicitly supplied headers, including Host and Content-Type.
+        redirected.headers.update(req.headers)
+        return redirected
+
+
+def fetch_body(spec):
+    opener = request.build_opener(SameOriginRedirect)
+    # Inject the opener only into the parser's urllib reference for this fetch.
+    local_urllib = SimpleNamespace(request=SimpleNamespace(Request=request.Request, urlopen=opener.open))
+    with mock.patch.object(parser, 'urllib', local_urllib):
+        return parser.fetch_url(spec['url'], headers=spec.get('headers'))
 
 
 def diff_paths(a, b, path='$'):
@@ -109,7 +139,7 @@ def main():
             if options.bodies:
                 body = (options.bodies / f"{spec['prefix']}.txt").read_text()
             else:
-                body = parser.fetch_url(spec['url'], headers=spec.get('headers'))
+                body = fetch_body(spec)
         except Exception as exc:  # never print the exception: it can quote the URL
             print(f'{label}: fetch failed ({type(exc).__name__}); skipped')
             continue
