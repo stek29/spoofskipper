@@ -19,11 +19,20 @@ env:
   OPENWRT_SDK_URL: https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
   OPENWRT_SDK_SHA256: 1c04ac47bdfc361d6aab299eb520d570e368013dedcb8d29cf39dc7168ae642e
 
+# Keep the release check, draft publication and Pages deployment in one queue.
+concurrency:
+  group: openwrt-${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'publish' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: engine/go.mod
@@ -38,17 +47,17 @@ jobs:
           shellcheck openwrt/build.sh openwrt/test-init.sh \
             openwrt/package/files/spoofskipper.init openwrt/package/files/spoofskipper.hotplug \
             openwrt/package/files/fw4-resync
+          shellcheck openwrt/feed/*.sh
+          python3 openwrt/feed/test-release.py
           bash openwrt/test-init.sh
+          python3 openwrt/test-clash-ui.py
+      - name: Vet and race-test the release revision
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        run: make -C engine vet test
       - name: Fetch the pinned OpenWrt SDK
-        run: |
-          sdk_archive="$RUNNER_TEMP/openwrt-sdk.tar.zst"
-          curl --fail --location --retry 3 "$OPENWRT_SDK_URL" -o "$sdk_archive"
-          printf '%s  %s\n' "$OPENWRT_SDK_SHA256" "$sdk_archive" | sha256sum --check
-          sdk_dir="$RUNNER_TEMP/openwrt-sdk"
-          mkdir "$sdk_dir"
-          tar --zstd -xf "$sdk_archive" -C "$sdk_dir" --strip-components=1
-          printf 'OPENWRT_SDK_DIR=%s\n' "$sdk_dir" >> "$GITHUB_ENV"
-      - name: Build and verify the APK
+        run: bash openwrt/feed/fetch-sdk.sh
+      - name: Build and verify both APKs
+        id: package
         env:
           PACKAGE_VERSION: ${{ inputs.package_version }}
           GOOS: linux
@@ -62,6 +71,8 @@ jobs:
             [[ "$engine_version" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid VERSION_ENGINE' >&2; exit 1; }
             PACKAGE_VERSION="$engine_version.0.0"
           fi
+          [[ "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
           make -C engine build-openwrt OUT="$binary_dir"
           CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
             -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
@@ -71,14 +82,11 @@ jobs:
           apk_tool="$OPENWRT_SDK_DIR/staging_dir/host/bin/apk"
           "$apk_tool" adbdump "$apk_file" > "$output_dir/package-metadata.txt"
           grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/package-metadata.txt"
+          "$apk_tool" adbdump "$output_dir/spoofskipper-ui-$PACKAGE_VERSION-r1.apk" > "$output_dir/ui-package-metadata.txt"
+          grep -Eq '^ *arch: noarch$' "$output_dir/ui-package-metadata.txt"
           for dependency in ca-bundle ip-full kmod-tun nftables-json; do
             grep -qE "^ *- $dependency(>|=|$)" "$output_dir/package-metadata.txt"
           done
-          extracted="$(mktemp -d)"
-          "$apk_tool" extract --allow-untrusted --no-chown --destination "$extracted" "$apk_file"
-          cmp "$binary_dir/spoofskipper" "$extracted/usr/bin/spoofskipper"
-          cmp "$binary_dir/spoofskipper-capture-cleanup" "$extracted/usr/libexec/spoofskipper-capture-cleanup"
-          cmp openwrt/package/files/spoofskipper.keep "$extracted/lib/upgrade/keep.d/spoofskipper"
           (
             cd "$output_dir"
             sha256sum ./*.apk > SHA256SUMS
@@ -90,9 +98,88 @@ jobs:
             printf 'sdk_sha256=%s\n' "$OPENWRT_SDK_SHA256"
             go version -m "$binary_dir/spoofskipper"
           } > "$output_dir/build-info.txt"
+          bash openwrt/feed/test.sh "$apk_tool" "$PACKAGE_VERSION" "$output_dir" "$binary_dir"
       - uses: actions/upload-artifact@v7
         with:
           name: spoofskipper-openwrt-aarch64_cortex-a53
           path: ${{ runner.temp }}/openwrt-artifacts/
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: build
+    if: github.repository == 'stek29/spoofskipper' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: openwrt-signing
+    outputs:
+      index_sha256: ${{ steps.release.outputs.index_sha256 }}
+    permissions:
+      contents: write
+    env:
+      PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: spoofskipper-openwrt-aarch64_cortex-a53
+          path: ${{ runner.temp }}/input
+      - name: Fetch independent checksum-pinned signing tools
+        run: bash openwrt/feed/fetch-sdk.sh
+      - name: Sign release packages and repository index
+        env:
+          OPENWRT_APK_PRIVATE_KEY: ${{ secrets.OPENWRT_APK_PRIVATE_KEY }}
+        run: |
+          cd "$RUNNER_TEMP/input"
+          sha256sum --strict --check SHA256SUMS
+          grep -Fx "revision=$GITHUB_SHA" build-info.txt
+          cd "$GITHUB_WORKSPACE"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "${OPENWRT_APK_PRIVATE_KEY:?missing environment secret}" > "$key"
+          unset OPENWRT_APK_PRIVATE_KEY
+          base_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/openwrt-v$PACKAGE_VERSION-r1"
+          bash openwrt/feed/sign.sh "$OPENWRT_SDK_DIR/staging_dir/host/bin/apk" "$PACKAGE_VERSION" \
+            "$RUNNER_TEMP/input" "$RUNNER_TEMP/signed" "$key" openwrt/keys/spoofskipper.pem "$base_url"
+      - name: Publish the versioned release and stage its index
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site="$RUNNER_TEMP/pages"
+          python3 openwrt/feed/release.py "$PACKAGE_VERSION" "$RUNNER_TEMP/signed" "$site"
+          digest=$(sha256sum "$site/openwrt/25.12/aarch64_cortex-a53/packages.adb")
+          echo "index_sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/pages
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Deploy the signed stable index
+        id: pages
+        uses: actions/deploy-pages@v5
+      - name: Check the published index
+        env:
+          SITE: ${{ steps.pages.outputs.page_url }}
+          DIGEST: ${{ needs.publish.outputs.index_sha256 }}
+        run: |
+          url="${SITE%/}/openwrt/25.12/aarch64_cortex-a53/packages.adb"
+          for _ in {1..12}; do
+            if curl -fsSL --max-time 30 "$url?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -o packages.adb &&
+               echo "$DIGEST  packages.adb" | sha256sum --check; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1

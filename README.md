@@ -321,6 +321,11 @@ before loading missing rule sets and the Clash UI. Readiness is reported only
 after the serving core starts. Bootstrap does not add a direct download
 fallback; keep the configured proxy and DNS dependencies reachable.
 
+For native OpenWrt installation, use the [signed APK repository](openwrt/README.md).
+The engine package includes procd supervision; an optional UI package supplies
+local Clash dashboard assets. Router DNS, firewall and persistent FakeIP routing
+require explicit configuration as described in the package documentation.
+
 ### finding a strategy
 `blockcheck2` is bundled in the zapret2 image. run it in a one-off container, so the running
 `nfqws2` and its nftables rules don't interfere with the tests:

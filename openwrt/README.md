@@ -1,10 +1,76 @@
 # OpenWrt package
 
-The artifact workflow builds an ARM64 APK with the checksum-pinned OpenWrt
-25.12.6 mediatek/filogic SDK (`aarch64_cortex-a53`). It packages the engine and a
-separate capture cleanup/supervision executable. Artifacts include checksums,
-package metadata and Go build provenance; this is not a signed package feed.
-The default APK version is `VERSION_ENGINE.0.0-r1`.
+The release workflow builds ARM64 packages with the checksum-pinned OpenWrt
+25.12.6 mediatek/filogic SDK (`aarch64_cortex-a53`). The `spoofskipper` package
+contains the engine and a separate capture cleanup/supervision executable.
+The optional `spoofskipper-ui` package contains architecture-independent Clash
+dashboard assets. The default APK version is `VERSION_ENGINE.0.0-r1`.
+
+## Signed repository
+
+The repository targets OpenWrt 25.12 and `aarch64_cortex-a53`. Check the device's
+release and package architecture before installing. The signed index is hosted
+on GitHub Pages; it points directly to immutable APK assets in versioned GitHub
+Releases. APK files are not duplicated on Pages. PR builds are validation
+artifacts; only tested master releases are signed and published.
+
+Install the public signing key after checking its fingerprint, then add the
+repository. Installation does not supply a routing profile. If a valid profile
+already exists, the initial package installation can start the service:
+
+```sh
+(
+set -eu
+wget -O /tmp/spoofskipper.pem \
+  https://stek29.github.io/spoofskipper/openwrt/spoofskipper.pem
+echo 'e65888075d86756d4996114c6b766dcc2803d54efd5db4f22a8d4b1a174dd61d  /tmp/spoofskipper.pem' \
+  | sha256sum -c -
+cp /tmp/spoofskipper.pem /etc/apk/keys/spoofskipper.pem
+chmod 0644 /etc/apk/keys/spoofskipper.pem
+mkdir -p /etc/apk/repositories.d
+echo 'https://stek29.github.io/spoofskipper/openwrt/25.12/aarch64_cortex-a53/packages.adb' \
+  > /etc/apk/repositories.d/spoofskipper.list
+apk update
+apk add spoofskipper spoofskipper-ui
+)
+```
+
+Omit `spoofskipper-ui` for a headless installation. Keep signature verification
+enabled. To update these packages, use `apk upgrade spoofskipper spoofskipper-ui`.
+Versioned releases retain their signed index, packages, checksums and build
+provenance so an older cached index still refers to available package bytes.
+
+## Local Clash dashboard
+
+`spoofskipper-ui` installs pinned, checksum-verified Zashboard v3.22.0 assets at
+`/usr/share/spoofskipper/clash-ui` and includes its license. It does not enable
+the Clash controller, open a listener, or alter existing configuration. In the
+native sing-box configuration returned by your builder, set:
+
+```json
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "/usr/share/spoofskipper/clash-ui"
+    }
+  }
+}
+```
+
+The controller serves the dashboard at `/ui/` using installed files without a
+startup download. On first use, enter the actual controller address and configured
+secret in the dashboard's setup form; its prefilled loopback address may not be
+the address reachable from your browser. Choose listener access and authentication deliberately before
+exposing the controller beyond loopback. Upgrade package-owned UI files through
+APK, not the dashboard's online UI updater. An explicitly configured different
+`external_ui` directory continues to use native sing-box behavior. The manager's
+own status page remains embedded in the engine and does not need this package.
+
+This pinned Zashboard release supports sing-box; upstream displays a notice that
+future versions are ending that support. Its optional GitHub release check may
+make a browser request, but blocking that request does not prevent local use.
+Updating the UI pin requires rechecking sing-box compatibility.
 
 The APK uses `make -C engine build-openwrt`. This profile omits the native
 sing-box `services[].type: "api"` daemon management service. Clash API/UI,
@@ -112,8 +178,9 @@ bash openwrt/build.sh SDK_DIR X.Y.Z BINARY_DIR OUTPUT_DIR SOURCE_DATE_EPOCH
 ```
 
 The build helper validates the executable architecture, narrows SDK configuration
-to this package, and checks that exactly one APK was produced. Use a disposable
-SDK directory: the helper changes its package selection and build outputs.
+to the selected packages, and checks that each APK was produced. Add
+`--without-ui` to build only the engine package without fetching UI assets. Use a
+disposable SDK directory: the helper changes its package selection and outputs.
 
 Validation uses isolated Linux namespaces and an OpenWrt rootfs with real procd.
 This does not replace device-specific firewall, routing, storage and upgrade

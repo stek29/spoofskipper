@@ -28,6 +28,20 @@ define Package/spoofskipper/description
   Manages outbound subscriptions, probes and selectors with an embedded sing-box.
 endef
 
+define Package/spoofskipper-ui
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=Spoofskipper Clash dashboard
+  URL:=https://github.com/Zephyruso/zashboard
+  PKGARCH:=all
+  LICENSE:=MIT
+  LICENSE_FILES:=clash-ui-licenses/LICENSE clash-ui-licenses/THIRD_PARTY_NOTICES.md clash-ui-licenses/Noto-Emoji-OFL.txt clash-ui-licenses/Twemoji-Mozilla-LICENSE.md
+endef
+
+define Package/spoofskipper-ui/description
+  Optional static dashboard for the Spoofskipper Clash API.
+endef
+
 define Build/Prepare
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)
 	$(CP) ./src/. $(PKG_BUILD_DIR)/
@@ -52,4 +66,12 @@ define Package/spoofskipper/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE $(1)/usr/share/licenses/spoofskipper/LICENSE
 endef
 
+define Package/spoofskipper-ui/install
+	$(INSTALL_DIR) $(1)/usr/share/spoofskipper/clash-ui
+	$(INSTALL_DIR) $(1)/usr/share/licenses/spoofskipper-ui
+	$(CP) $(PKG_BUILD_DIR)/clash-ui/. $(1)/usr/share/spoofskipper/clash-ui/
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/clash-ui-licenses/* $(1)/usr/share/licenses/spoofskipper-ui/
+endef
+
 $(eval $(call BuildPackage,spoofskipper))
+$(eval $(call BuildPackage,spoofskipper-ui))
