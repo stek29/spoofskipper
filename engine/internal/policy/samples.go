@@ -145,16 +145,53 @@ func (s *Sample) Record(result measure.Result, now time.Time, failuresToFail int
 }
 
 func Score(sample *Sample, weight float64, now time.Time, maxAge time.Duration, capMbps float64) (float64, bool) {
+	details := ExplainScore(sample, weight, now, maxAge, capMbps)
+	return details.Value, details.Scored
+}
+
+type ScoreDetails struct {
+	Value           float64       `json:"value"`
+	Scored          bool          `json:"scored"`
+	Weight          float64       `json:"weight"`
+	WindowSeconds   float64       `json:"window_seconds"`
+	CapMbps         float64       `json:"cap_mbps"`
+	MedianMbps      float64       `json:"median_mbps"`
+	MedianLatencyMS float64       `json:"median_latency_ms"`
+	RateFactor      float64       `json:"rate_factor"`
+	LatencyFactor   float64       `json:"latency_factor"`
+	Samples         []ScoreSample `json:"samples"`
+}
+
+type ScoreSample struct {
+	At        time.Time `json:"at"`
+	Mbps      float64   `json:"mbps"`
+	LatencyMS float64   `json:"latency_ms"`
+	InWindow  bool      `json:"in_window"`
+	Counted   bool      `json:"counted"`
+}
+
+// ExplainScore is the calculation used by policy and its observational status.
+func ExplainScore(sample *Sample, weight float64, now time.Time, maxAge time.Duration, capMbps float64) ScoreDetails {
+	out := ScoreDetails{Weight: weight, WindowSeconds: maxAge.Seconds(), CapMbps: capMbps, Samples: []ScoreSample{}}
 	recent := sample.Scored(now, maxAge)
-	if len(recent) == 0 {
-		return 0, false
-	}
 	recent = recent[max(0, len(recent)-3):]
+	if sample != nil {
+		for _, entry := range sample.Successes {
+			out.Samples = append(out.Samples, ScoreSample{entry.At, entry.Mbps, entry.LatencyMS, fresh(entry.At, now, maxAge), slices.Contains(recent, entry)})
+		}
+	}
+	if len(recent) == 0 {
+		return out
+	}
 	rates, latencies := make([]float64, len(recent)), make([]float64, len(recent))
 	for i, entry := range recent {
 		rates[i], latencies[i] = entry.Mbps, entry.LatencyMS
 	}
-	return weight * math.Pow(min(median(rates), capMbps)/10, .6) * math.Pow(200/max(median(latencies), 20), .4), true
+	out.MedianMbps, out.MedianLatencyMS = median(rates), median(latencies)
+	out.RateFactor = math.Pow(min(out.MedianMbps, capMbps)/10, .6)
+	out.LatencyFactor = math.Pow(200/max(out.MedianLatencyMS, 20), .4)
+	out.Value, out.Scored = weight*out.RateFactor*out.LatencyFactor, true
+	return out
 }
 
 func median(values []float64) float64 {

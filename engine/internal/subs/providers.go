@@ -32,6 +32,7 @@ type Providers struct {
 	RefreshSeconds float64
 	Fetcher        Fetcher
 	Log            Logger
+	Observe        func(Observation)
 	// Snapshots are the committed snapshots by prefix.
 	Snapshots map[string]*Snapshot
 
@@ -62,6 +63,11 @@ func (p *Providers) RefreshAt(spec Spec, attempts map[string]time.Time) time.Tim
 	if !ok {
 		return time.Time{}
 	}
+	return last.Add(seconds(p.RefreshInterval(spec)))
+}
+
+// RefreshInterval is the effective polling interval in seconds.
+func (p *Providers) RefreshInterval(spec Spec) float64 {
 	interval := spec.RefreshSeconds
 	if interval == 0 {
 		interval = p.RefreshSeconds
@@ -69,7 +75,7 @@ func (p *Providers) RefreshAt(spec Spec, attempts map[string]time.Time) time.Tim
 			interval = min(snapshot.ProfileRefreshSeconds, p.RefreshSeconds)
 		}
 	}
-	return last.Add(seconds(interval))
+	return interval
 }
 
 // NextRefresh is the earliest RefreshAt. It forgets attempts of removed
@@ -116,16 +122,22 @@ func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, 
 		return nil, err
 	}
 	for _, spec := range p.Config.Subscriptions {
+		if err := ctx.Err(); err != nil {
+			return pending, err
+		}
 		prefix := spec.Prefix
 		if attempts != nil && !force && p.now().Before(p.RefreshAt(spec, attempts)) {
 			continue
 		}
+		p.observe(prefix, "fetching", nil)
 		output, metadata, err := p.render(ctx, spec, global, types)
 		if err == nil {
 			pending[prefix] = &Snapshot{Provider: prefix, FetchedAt: unixSeconds(p.now()), Output: output,
-				ProfileRefreshSeconds: metadata.ProfileRefreshSeconds}
+				ProfileRefreshSeconds: metadata.ProfileRefreshSeconds, Metadata: &metadata}
+			p.observe(prefix, "pending", nil)
 			p.Log("provider_refreshed", map[string]any{"provider": prefix, "candidates": len(output.Outbounds)})
 		} else {
+			p.observe(prefix, "error", err)
 			fields := map[string]any{"provider": prefix, "error": errorKind(err), "missing": true,
 				"snapshot_age_seconds": nil}
 			if old := p.Snapshots[prefix]; old != nil {
@@ -141,7 +153,7 @@ func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, 
 			between()
 		}
 	}
-	return pending, nil
+	return pending, ctx.Err()
 }
 
 // render is parser.render_subscription followed by the settings and
@@ -170,6 +182,11 @@ func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any
 		return Output{}, Metadata{}, err
 	}
 	output = transform.AssignFingerprints(output, p.Config.Fingerprints)
+	for _, outbound := range output.Outbounds {
+		if err := links.ValidateOutbound(outbound); err != nil {
+			return Output{}, Metadata{}, err
+		}
+	}
 	if len(output.Outbounds) == 0 {
 		return Output{}, Metadata{}, ErrEmptyProvider
 	}

@@ -37,6 +37,7 @@ type Options struct {
 }
 
 type Status struct {
+	Providers      []subs.ProviderStatus  `json:"providers"`
 	Running        bool                   `json:"running"`
 	Refreshing     bool                   `json:"refreshing"`
 	RenderStuck    bool                   `json:"render_stuck"`
@@ -91,6 +92,7 @@ func (s *Service) Status() any { return s.status.Load().(Status) }
 
 type refreshJob struct {
 	cancel     context.CancelFunc
+	progress   chan providerProgress
 	metadata   chan *config.Generation
 	proceed    chan struct{}
 	result     chan *prepared
@@ -138,6 +140,7 @@ func (s *Service) Run(parent context.Context) error {
 	var job *refreshJob
 	var retry *prepared
 	var active activeRuntime
+	providerStatus := &providerTracker{}
 	var dashboard string
 	cached, force := true, false
 	lastEvent := "manager_started"
@@ -150,7 +153,7 @@ func (s *Service) Run(parent context.Context) error {
 	}()
 	update := func() {
 		_, stuck := render.RenderState()
-		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot()})
+		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot(), Providers: providerStatus.snapshot(time.Now())})
 	}
 	restrict := func(cfg settings.Settings) {
 		probes.Restrict(cfg)
@@ -201,9 +204,11 @@ func (s *Service) Run(parent context.Context) error {
 			job = s.startRefresh(ctx, lifecycle.Core, attempts, cached, force, retry)
 			cached, force = false, false
 		}
+		var progress <-chan providerProgress
 		var metadata <-chan *config.Generation
 		var results <-chan *prepared
 		if job != nil {
+			progress = job.progress
 			metadata = job.metadata
 			if metadata == nil {
 				results = job.result
@@ -216,6 +221,10 @@ func (s *Service) Run(parent context.Context) error {
 			return nil
 		case command := <-s.requests:
 			request(command)
+		case event := <-progress:
+			if !job.superseded {
+				providerStatus.progress(event)
+			}
 		case generation := <-metadata:
 			job.metadata = nil
 			drainRequests()
@@ -228,10 +237,17 @@ func (s *Service) Run(parent context.Context) error {
 				continue
 			}
 			job.generation = generation
+			providerStatus.configure(generation.Providers)
 			restrict(generation.Settings)
 			close(job.proceed)
 		case result := <-results:
 			drainRequests()
+			for len(job.progress) > 0 {
+				event := <-job.progress
+				if !job.superseded {
+					providerStatus.progress(event)
+				}
+			}
 			job.cancel()
 			if job.superseded {
 				job = nil
@@ -314,12 +330,16 @@ func (s *Service) Run(parent context.Context) error {
 				lastEvent = "refresh_completed"
 				retry = nil
 				backoff = 0
+				providerStatus.activate(result, lastUpdate)
+				failure := ""
 				if err := result.commit(attempts); err != nil {
+					failure = "persistence"
 					lastEvent = "provider_persist_failed"
 					s.options.Log(lastEvent, nil)
 				} else {
 					next = result.next
 				}
+				providerStatus.finish(result, attempts, next, lastUpdate, failure, lifecycle.Core == nil)
 				continue
 			}
 
@@ -330,6 +350,7 @@ func (s *Service) Run(parent context.Context) error {
 			}
 			s.options.Log(lastEvent, fields)
 			if errors.Is(result.err, config.ErrInputsChanged) || errors.Is(result.err, render.ErrRenderBusy) {
+				providerStatus.finish(result, attempts, next, lastUpdate, "superseded", lifecycle.Core == nil)
 				continue
 			}
 			if lifecycle.Core == nil {
@@ -346,6 +367,7 @@ func (s *Service) Run(parent context.Context) error {
 			} else if next.Before(lastUpdate.Add(5 * time.Second)) {
 				next = lastUpdate.Add(5 * time.Second)
 			}
+			providerStatus.finish(result, attempts, next, lastUpdate, "activation", lifecycle.Core == nil)
 		case now := <-ticker.C:
 			if err := lifecycle.expireRetired(now); err != nil {
 				return err
@@ -359,7 +381,7 @@ func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[stri
 	ctx, cancel := context.WithCancel(ctx)
 	job := &refreshJob{
 		cancel: cancel, metadata: make(chan *config.Generation, 1),
-		proceed: make(chan struct{}), result: make(chan *prepared, 1),
+		proceed: make(chan struct{}), result: make(chan *prepared, 1), progress: make(chan providerProgress, 16),
 		attempts: maps.Clone(attempts), cached: cached, force: force,
 	}
 	metadata := job.metadata
@@ -379,13 +401,18 @@ func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[stri
 		case <-ctx.Done():
 			job.result <- &prepared{err: ctx.Err()}
 		case <-job.proceed:
-			job.result <- s.refresh(ctx, core, generation, job.attempts, cached, force, retry)
+			job.result <- s.refresh(ctx, core, generation, job.attempts, cached, force, retry, func(event providerProgress) {
+				select {
+				case job.progress <- event:
+				case <-ctx.Done():
+				}
+			})
 		}
 	}()
 	return job
 }
 
-func (s *Service) refresh(ctx context.Context, core Core, generation *config.Generation, attempts map[string]time.Time, cached, force bool, retry *prepared) *prepared {
+func (s *Service) refresh(ctx context.Context, core Core, generation *config.Generation, attempts map[string]time.Time, cached, force bool, retry *prepared, observers ...func(providerProgress)) *prepared {
 	cfg := generation.Settings
 	result := &prepared{next: time.Now().Add(seconds(cfg.RefreshSeconds))}
 	if err := ctx.Err(); err != nil {
@@ -414,6 +441,18 @@ func (s *Service) refresh(ctx context.Context, core Core, generation *config.Gen
 		return result
 	}
 	result.providers = p
+	if len(observers) > 0 {
+		observe := observers[0]
+		rows := make([]subs.ProviderStatus, 0, len(p.Config.Subscriptions))
+		for _, spec := range p.Config.Subscriptions {
+			row := subs.SnapshotStatus(spec, p.Snapshots[spec.Prefix])
+			interval := p.RefreshInterval(spec)
+			row.EffectiveRefreshSeconds = &interval
+			rows = append(rows, row)
+		}
+		observe(providerProgress{loaded: rows})
+		p.Observe = func(event subs.Observation) { observe(providerProgress{observation: &event}) }
+	}
 	pending := p.Snapshots
 	if !cached {
 		var accumulated map[string]*subs.Snapshot

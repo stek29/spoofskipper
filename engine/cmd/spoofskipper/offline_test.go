@@ -209,3 +209,23 @@ func TestSubsRefreshAndBootstrapUseSelectedConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestSubsParseRejectsInvalidTransformedOutput(t *testing.T) {
+	configDir := t.TempDir()
+	writeFiles(t, configDir, map[string]string{
+		"spoofskipper.jsonnet": `{
+  schema_version: 1,
+  providers: {
+    subscriptions: [{prefix:'fixture',url:'https://provider.test/sub'}],
+    outbound_settings: {global:{transport:{type:'private-invalid-transport'}}},
+  },
+  sing_box(subscriptions):: {},
+}`,
+	})
+	var out bytes.Buffer
+	err := cmdSubsParse([]string{"-config-dir", configDir, "-prefix", "fixture"},
+		strings.NewReader("vless://00000000-0000-4000-8000-000000000001@proxy.test:443#fixture"), &out)
+	if err == nil || out.Len() != 0 || strings.Contains(err.Error(), "private-invalid-transport") {
+		t.Fatalf("invalid transformed output was not safely rejected: %v", err)
+	}
+}

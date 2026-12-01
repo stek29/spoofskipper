@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -26,8 +27,20 @@ var statusPage = template.Must(template.New("dashboard.html").Funcs(template.Fun
 	"text":      dashboardText,
 	"number":    dashboardNumber,
 	"timestamp": dashboardTimestamp,
+	"expiry":    dashboardExpiry,
+	"bytes":     dashboardBytes,
 	"probes":    dashboardProbes,
 	"selected":  dashboardSelected,
+	"age":       dashboardAge,
+	"inc":       func(n int) int { return n + 1 },
+	"positive": func(value any) bool {
+		n, ok := value.(json.Number)
+		if !ok {
+			return false
+		}
+		v, err := n.Float64()
+		return err == nil && v > 0
+	},
 	"duration": func(value any) string {
 		n, ok := value.(json.Number)
 		if !ok {
@@ -40,6 +53,20 @@ var statusPage = template.Must(template.New("dashboard.html").Funcs(template.Fun
 		return time.Duration(ns).String()
 	},
 }).ParseFS(dashboardTemplates, "dashboard.html"))
+
+func dashboardAge(value, captured any) string {
+	stamp, _ := value.(string)
+	reference, _ := captured.(string)
+	at, err := time.Parse(time.RFC3339Nano, stamp)
+	now, nowErr := time.Parse(time.RFC3339Nano, reference)
+	if err != nil || nowErr != nil || at.IsZero() || now.IsZero() {
+		return "-"
+	}
+	if at.After(now) {
+		return "in " + at.Sub(now).Round(time.Second).String()
+	}
+	return now.Sub(at).Round(time.Second).String() + " ago"
+}
 
 func dashboardText(value any) string {
 	if value == nil || value == "" {
@@ -67,6 +94,39 @@ func dashboardTimestamp(value any) string {
 		return "-"
 	}
 	return t.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func dashboardExpiry(value any) string {
+	n, ok := value.(json.Number)
+	if !ok {
+		return "-"
+	}
+	seconds, err := n.Int64()
+	if err != nil || seconds <= 0 || seconds > 253402300799 {
+		return "-"
+	}
+	return time.Unix(seconds, 0).UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func dashboardBytes(value any) string {
+	n, ok := value.(json.Number)
+	if !ok {
+		return "-"
+	}
+	count, err := strconv.ParseUint(string(n), 10, 64)
+	if err != nil {
+		return "-"
+	}
+	if count < 1024 {
+		return fmt.Sprintf("%d B", count)
+	}
+	size, unit := float64(count), 0
+	units := []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	for size >= 1024 && unit < len(units)-1 {
+		size /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.2f %s", size, units[unit])
 }
 
 type dashboardProbe struct {

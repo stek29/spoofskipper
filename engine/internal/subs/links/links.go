@@ -53,5 +53,8 @@ func ParseLinkWithWarnings(link string) (map[string]any, int, error) {
 		return nil, 0, errInvalidLink
 	}
 	result["tag"] = outbound.Tag
+	if err := ValidateOutbound(result); err != nil {
+		return nil, 0, err
+	}
 	return result, len(warnings), nil
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	linkparser "github.com/stek29/spoofskipper/engine/internal/subs/links"
 	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
 
@@ -279,6 +281,9 @@ func TestInvalidRefreshSecondsRejected(t *testing.T) {
 }
 
 func TestParserProviderTags(t *testing.T) {
+	if errors.Is(linkparser.ValidateOutbound(map[string]any{"type": "hysteria2"}), linkparser.ErrUnsupportedOutbound) {
+		t.Skip("mixed protocol fixture requires a QUIC-enabled build")
+	}
 	const links = "vless://uuid@localhost:443?security=reality&pbk=public&sid=01#vl\n" +
 		"trojan://secret@localhost:443?security=tls&type=ws&path=%2F#tr\n" +
 		"ss://YWVzLTEyOC1nY206cGFzcw==@localhost:443#ss\n" +
