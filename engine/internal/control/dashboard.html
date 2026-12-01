@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>spoofskipper status</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body><main>
+  <h1>spoofskipper status</h1>
+  <p class="meta">Status at page load. Reload this page to update. All times are UTC.</p>
+  <nav aria-label="Status sections">
+    <a href="#engine">Engine</a><a href="#selectors">Selectors</a>
+    <a href="#candidates">Candidates</a><a href="#traffic">Passive traffic</a>
+    <a href="/status">JSON status</a>
+  </nav>
+  {{if .}}
+  <section aria-labelledby="engine">
+    <h2 id="engine">Engine</h2>
+    <table class="kv" aria-label="Engine status"><tbody>
+      <tr><th scope="row">Running</th><td>{{text .running}}</td></tr>
+      <tr><th scope="row">Refreshing</th><td>{{text .refreshing}}</td></tr>
+      <tr><th scope="row">Render stuck</th><td>{{text .render_stuck}}</td></tr>
+      <tr><th scope="row">Core version</th><td>{{text .core_version}}</td></tr>
+      <tr><th scope="row">Last event</th><td>{{text .last_event}}</td></tr>
+      <tr><th scope="row">Last update</th><td>{{timestamp .last_update}}</td></tr>
+      {{with .measurements}}
+      <tr><th scope="row">Probes enabled</th><td>{{text .enabled}}</td></tr>
+      <tr><th scope="row">Uplink down</th><td>{{text .uplink_down}}</td></tr>
+      <tr><th scope="row">Probes in flight</th><td>{{text .inflight}}</td></tr>
+      <tr><th scope="row">Throughput deferrals</th><td>{{text .throughput_deferrals}}</td></tr>
+      {{end}}
+    </tbody></table>
+  </section>
+  {{$measurements := .measurements}}
+  <section aria-labelledby="selectors">
+    <h2 id="selectors">Selectors</h2>
+    {{if $measurements.selectors}}
+    <div class="wrap" tabindex="0" role="region" aria-label="Selectors table">
+      <table><thead><tr><th scope="col">Selector</th><th scope="col">Owner</th><th scope="col">Selected outbound</th><th scope="col">Reason</th></tr></thead><tbody>
+      {{range $measurements.selectors}}<tr>
+        <th scope="row" class="tag">{{text .tag}}</th>
+        <td>{{if .managed}}manager{{else}}native{{end}}</td>
+        <td class="tag">{{text .selected}}</td><td>{{text .reason}}</td>
+      </tr>{{end}}
+      </tbody></table>
+    </div>
+    {{else}}<p class="meta">No selectors reported.</p>{{end}}
+  </section>
+  <section aria-labelledby="candidates">
+    <h2 id="candidates">Candidates{{with $measurements.candidates}} ({{len .}}){{end}}</h2>
+    {{if $measurements.candidates}}
+    <div class="wrap" tabindex="0" role="region" aria-label="Candidates table">
+      <table class="candidates"><thead><tr>
+        <th scope="col">Candidate / provider</th><th scope="col">Health</th>
+        <th scope="col">Score</th><th scope="col">Latency (ms)</th>
+        <th scope="col">Last throughput sample</th><th scope="col">Probe results / last attempt</th>
+        <th scope="col">Passive deferral</th>
+      </tr></thead><tbody>
+      {{range $measurements.candidates}}{{$current := selected .tag $measurements.selectors}}
+      <tr{{if $current}} class="current"{{end}}>
+        <th scope="row" class="tag">{{text .tag}}<span class="sub">{{text .provider}}</span>{{if $current}}<strong class="sub">selected</strong>{{end}}</th>
+        <td>{{text .health}}</td><td class="numeric">{{number .score 2}}</td>
+        <td class="numeric">{{number .latency_ms 1}}</td>
+        <td class="nowrap">{{timestamp .throughput_at}}</td>
+        <td>{{range probes .}}<div class="probe">{{.Kind}}: {{text .Outcome}} <span class="sub">{{timestamp .Last}}</span></div>{{end}}</td>
+        <td>{{text .passive_reason}}
+          {{if .throughput_deferrals}}<span class="sub">Deferrals: {{.throughput_deferrals}}</span>{{end}}
+          {{if .throughput_deferred_until}}<span class="sub nowrap">Until {{timestamp .throughput_deferred_until}}</span>{{end}}
+        </td>
+      </tr>{{end}}
+      </tbody></table>
+    </div>
+    {{else}}<p class="meta">No candidates reported.</p>{{end}}
+  </section>
+  <section aria-labelledby="traffic">
+    <h2 id="traffic">Passive traffic</h2>
+    {{if .passive_traffic}}
+    <p class="meta">Recent observed traffic per outbound definition and path; these are window totals, not speed measurements.</p>
+    <div class="wrap" tabindex="0" role="region" aria-label="Passive traffic table">
+      <table><thead><tr>
+        <th scope="col">Outbound</th><th scope="col">Window</th>
+        <th scope="col">Download bytes / packets</th><th scope="col">Upload bytes / packets</th>
+        <th scope="col">Last traffic</th><th scope="col">Last download</th>
+      </tr></thead><tbody>
+      {{range .passive_traffic}}<tr>
+        <th scope="row" class="tag">{{text .key.Tag}}
+          <details class="sub identity"><summary>Definition / path</summary>
+            <div>Definition: <code>{{text .key.Digest}}</code></div>
+            <div>Path: <code>{{text .path_digest}}</code></div>
+          </details>
+        </th>
+        <td class="nowrap">{{duration .window}}</td>
+        <td class="numeric">{{text .download_bytes}}<span class="sub">{{text .download_packets}} packets</span></td>
+        <td class="numeric">{{text .upload_bytes}}<span class="sub">{{text .upload_packets}} packets</span></td>
+        <td class="nowrap">{{timestamp .last_traffic_at}}</td><td class="nowrap">{{timestamp .last_download_at}}</td>
+      </tr>{{end}}
+      </tbody></table>
+    </div>
+    {{else}}<p class="meta">No recent passive traffic reported.</p>{{end}}
+  </section>
+  {{else}}<p>Waiting for status.</p>{{end}}
+</main></body>
+</html>
