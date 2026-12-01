@@ -14,7 +14,7 @@ import (
 
 func TestKernelCaptureCheckRenderAndRecoveryInputs(t *testing.T) {
 	dir := t.TempDir()
-	const site = `{schema_version:1,sing_box(subs):: {
+	const site = `{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(subs):: {
  kernel_capture:{inbound:'tun',ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},
  inbounds:[{type:'tun',tag:'tun',interface_name:'ss-tun',address:['172.31.0.1/30'],stack:'system',dns_mode:'disabled'}],
  outbounds:[{type:'direct',tag:'direct'}],

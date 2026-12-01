@@ -28,12 +28,13 @@ import (
 )
 
 type Options struct {
-	ConfigDir   string
-	Config      string
-	StateDir    string
-	Socket      string
-	Diagnostics bool
-	Log         func(string, map[string]any)
+	ConfigDir        string
+	Config           string
+	StateDir         string
+	MeasurementsPath string
+	Socket           string
+	Diagnostics      bool
+	Log              func(string, map[string]any)
 }
 
 type Status struct {
@@ -67,6 +68,14 @@ func New(options Options) (*Service, error) {
 	if options.Socket == "" {
 		options.Socket = filepath.Join(options.StateDir, "manager.sock")
 	}
+	if options.MeasurementsPath == "" {
+		options.MeasurementsPath = filepath.Join(options.StateDir, "measurements.json")
+	} else {
+		options.MeasurementsPath, err = filepath.Abs(options.MeasurementsPath)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if options.Log == nil {
 		options.Log = func(string, map[string]any) {}
 	}
@@ -94,13 +103,19 @@ type refreshJob struct {
 	cancel     context.CancelFunc
 	progress   chan providerProgress
 	metadata   chan *config.Generation
-	proceed    chan struct{}
+	proceed    chan refreshEgress
 	result     chan *prepared
 	attempts   map[string]time.Time
 	cached     bool
 	force      bool
 	superseded bool
 	generation *config.Generation
+}
+
+type refreshEgress struct {
+	core   Core
+	dialer *net.Dialer
+	err    error
 }
 
 type activeRuntime struct {
@@ -124,13 +139,10 @@ func (s *Service) Run(parent context.Context) error {
 	tracker := &engine.TrafficTracker{}
 	coreCtx := engine.RuntimeContext(engine.WithBasePath(ctx, s.options.ConfigDir), s.options.Diagnostics)
 	coreCtx = engine.WithTrafficTracker(coreCtx, tracker)
-	lifecycle := &Lifecycle{Dir: s.options.StateDir, Factory: coreFactory{coreCtx}, Log: s.options.Log}
+	lifecycle := &Lifecycle{Dir: s.options.StateDir, Log: s.options.Log}
 	defer lifecycle.Close()
-	probes := scheduler.New(filepath.Join(s.options.StateDir, "measurements.json"), s.options.Log)
+	probes := scheduler.New(s.options.MeasurementsPath, s.options.Log)
 	defer probes.Close()
-	if err := lifecycle.Recover(ctx); err != nil {
-		return err
-	}
 
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -140,6 +152,7 @@ func (s *Service) Run(parent context.Context) error {
 	var job *refreshJob
 	var retry *prepared
 	var active activeRuntime
+	recoveryAttempted := false
 	providerStatus := &providerTracker{}
 	var dashboard string
 	cached, force := true, false
@@ -201,7 +214,7 @@ func (s *Service) Run(parent context.Context) error {
 		}
 		drainRequests()
 		if job == nil && !time.Now().Before(next) {
-			job = s.startRefresh(ctx, lifecycle.Core, attempts, cached, force, retry)
+			job = s.startRefresh(ctx, attempts, cached, force, retry)
 			cached, force = false, false
 		}
 		var progress <-chan providerProgress
@@ -237,9 +250,32 @@ func (s *Service) Run(parent context.Context) error {
 				continue
 			}
 			job.generation = generation
-			providerStatus.configure(generation.Providers)
 			restrict(generation.Settings)
-			close(job.proceed)
+			egress := generation.Settings.Egress
+			if lifecycle.Core != nil && egress != active.settings.Egress {
+				job.proceed <- refreshEgress{err: errEgressRestart}
+				continue
+			}
+			var permit refreshEgress
+			if egress.SystemRouting() {
+				permit.dialer, permit.err = engine.SystemBootstrapDialer(egress)
+				if permit.err != nil {
+					job.proceed <- permit
+					continue
+				}
+			}
+			if !recoveryAttempted {
+				lifecycle.Factory = coreFactory{ctx: coreCtx, egress: egress}
+				lifecycle.startupTimeout = seconds(generation.Settings.RevisionTimeout)
+				if err := lifecycle.Recover(ctx); err != nil {
+					return err
+				}
+				recoveryAttempted = true
+				active.settings.Egress = egress
+			}
+			providerStatus.configure(generation.Providers)
+			permit.core = lifecycle.Core
+			job.proceed <- permit
 		case result := <-results:
 			drainRequests()
 			for len(job.progress) > 0 {
@@ -344,6 +380,12 @@ func (s *Service) Run(parent context.Context) error {
 			}
 
 			lastEvent = "refresh_failed"
+			if errors.Is(result.err, errEgressRestart) {
+				lastEvent = "egress_restart_required"
+				next = lastUpdate.Add(seconds(active.settings.RefreshSeconds))
+				s.options.Log(lastEvent, nil)
+				continue
+			}
 			fields := map[string]any{}
 			if s.options.Diagnostics {
 				fields["diagnostic"] = result.err.Error()
@@ -377,11 +419,11 @@ func (s *Service) Run(parent context.Context) error {
 	}
 }
 
-func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[string]time.Time, cached, force bool, retry *prepared) *refreshJob {
+func (s *Service) startRefresh(ctx context.Context, attempts map[string]time.Time, cached, force bool, retry *prepared) *refreshJob {
 	ctx, cancel := context.WithCancel(ctx)
 	job := &refreshJob{
 		cancel: cancel, metadata: make(chan *config.Generation, 1),
-		proceed: make(chan struct{}), result: make(chan *prepared, 1), progress: make(chan providerProgress, 16),
+		proceed: make(chan refreshEgress, 1), result: make(chan *prepared, 1), progress: make(chan providerProgress, 16),
 		attempts: maps.Clone(attempts), cached: cached, force: force,
 	}
 	metadata := job.metadata
@@ -400,8 +442,12 @@ func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[stri
 		select {
 		case <-ctx.Done():
 			job.result <- &prepared{err: ctx.Err()}
-		case <-job.proceed:
-			job.result <- s.refresh(ctx, core, generation, job.attempts, cached, force, retry, func(event providerProgress) {
+		case permit := <-job.proceed:
+			if permit.err != nil {
+				job.result <- &prepared{err: permit.err, next: time.Now().Add(seconds(generation.Settings.RefreshSeconds))}
+				return
+			}
+			job.result <- s.refresh(ctx, permit, generation, job.attempts, cached, force, retry, func(event providerProgress) {
 				select {
 				case job.progress <- event:
 				case <-ctx.Done():
@@ -412,17 +458,19 @@ func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[stri
 	return job
 }
 
-func (s *Service) refresh(ctx context.Context, core Core, generation *config.Generation, attempts map[string]time.Time, cached, force bool, retry *prepared, observers ...func(providerProgress)) *prepared {
+func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation *config.Generation, attempts map[string]time.Time, cached, force bool, retry *prepared, observers ...func(providerProgress)) *prepared {
 	cfg := generation.Settings
-	result := &prepared{next: time.Now().Add(seconds(cfg.RefreshSeconds))}
+	result := &prepared{egress: cfg.Egress, next: time.Now().Add(seconds(cfg.RefreshSeconds))}
 	if err := ctx.Err(); err != nil {
 		result.err = err
 		return result
 	}
 	var dial func(context.Context, string, string) (net.Conn, error)
-	if core != nil {
+	if egress.dialer != nil {
+		dial = egress.dialer.DialContext
+	} else if egress.core != nil {
 		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return core.DialContext(ctx, engine.UplinkTag, network, address)
+			return egress.core.DialContext(ctx, engine.UplinkTag, network, address)
 		}
 	} else {
 		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -456,10 +504,10 @@ func (s *Service) refresh(ctx context.Context, core Core, generation *config.Gen
 	pending := p.Snapshots
 	if !cached {
 		var accumulated map[string]*subs.Snapshot
-		if retry != nil && retry.providers != nil && reflect.DeepEqual(retry.providers.Config, p.Config) {
+		if retry != nil && retry.egress == cfg.Egress && retry.providers != nil && reflect.DeepEqual(retry.providers.Config, p.Config) {
 			accumulated = retry.snapshots
 		}
-		pending, err = fetchSnapshots(ctx, p, attempts, core == nil, force, accumulated)
+		pending, err = fetchSnapshots(ctx, p, attempts, egress.core == nil, force, accumulated)
 	}
 	result.snapshots = pending
 	result.next = p.NextRefresh(attempts)

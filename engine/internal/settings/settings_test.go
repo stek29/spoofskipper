@@ -57,3 +57,30 @@ func parseFixture(t *testing.T, data string) (Settings, error) {
 	}
 	return ParseConfig(values)
 }
+
+func TestEgressPolicyValidation(t *testing.T) {
+	for _, body := range []string{
+		`null`, `{}`, `{"mode":"legacy","dns_server":"192.0.2.1:53"}`,
+		`{"mode":"system","dns_server":"resolver.example:53"}`,
+		`{"mode":"system","dns_server":"192.0.2.1"}`,
+		`{"mode":"system","dns_server":"[::]:53"}`,
+		`{"mode":"system","dns_server":"[fe80::1%wan]:53"}`,
+		`{"mode":"system","dns_server":"224.0.0.1:53"}`,
+		`{"mode":"system","dns_server":"192.0.2.1:0"}`,
+		`{"mode":"system","dns_server":"192.0.2.1:53","bypass_mark":0}`,
+		`{"mode":"system","dns_server":"192.0.2.1:53","bypass_mark":4294967296}`,
+		`{"mode":"system","dns_server":"192.0.2.1:53","bypass_mark":null}`,
+		`{"mode":"system","dns_server":"192.0.2.1:53","interface":"wan"}`,
+	} {
+		if _, err := ParseConfig(map[string]json.RawMessage{"egress": json.RawMessage(body)}); err == nil || err.Error() != "invalid runtime.egress policy" {
+			t.Errorf("invalid egress %s: %v", body, err)
+		}
+	}
+	s, err := ParseConfig(map[string]json.RawMessage{"egress": json.RawMessage(`{"mode":"system","dns_server":"[2001:db8::1]:53","bypass_mark":4294967295}`)})
+	if err != nil || !s.Egress.SystemRouting() || s.Egress.BypassMark != ^uint32(0) || s.Egress.DNSServer.String() != "[2001:db8::1]:53" {
+		t.Fatalf("valid egress = %#v, %v", s.Egress, err)
+	}
+	if Defaults().Egress.SystemRouting() {
+		t.Fatal("existing defaults should use legacy egress")
+	}
+}

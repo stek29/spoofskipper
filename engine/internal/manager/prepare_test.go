@@ -9,6 +9,7 @@ import (
 
 	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/render"
+	"github.com/stek29/spoofskipper/engine/internal/settings"
 )
 
 func TestTunUsesSupportedSystemOptions(t *testing.T) {
@@ -16,7 +17,7 @@ func TestTunUsesSupportedSystemOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runtimeConfig(config); err != nil {
+	if err := runtimeConfig(config, settings.EgressPolicy{}); err != nil {
 		t.Fatal(err)
 	}
 	inbound := config["inbounds"].([]any)[0].(map[string]any)

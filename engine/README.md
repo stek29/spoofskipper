@@ -189,7 +189,7 @@ before requesting reload.
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
 | `selection` | `managed_selectors`, aliases, weights, priorities, rotation and shortlist policy |
 | `probes` | `enabled`, measurement endpoints, CA, timing and limits |
-| `runtime` | Dashboard address, revision and shutdown timeouts, bootstrap backoff |
+| `runtime` | Dashboard address, revision timeout, bootstrap backoff, optional provider egress policy |
 
 Omit metadata fields to use defaults. Engine metadata is validated before
 provider fetches. The native builder receives merged `outbounds` and `groups`
@@ -198,6 +198,28 @@ from saved or refreshed snapshots. With no subscriptions, it receives
 metadata. Use the builder argument to compose native outbounds and selectors.
 For the optional native Clash API, use sing-box's `experimental.clash_api`
 configuration.
+
+### Provider DNS and egress
+
+Managed service configurations can opt into system policy routing with
+`runtime.egress: { mode: 'system', dns_server: '192.0.2.53:53', bypass_mark: 32 }`.
+The resolver address must be a literal IPv4 or bracketed IPv6 address and port;
+choose a reachable resolver independent of this engine. `bypass_mark` is optional
+and must be a nonzero unsigned 32-bit integer when supplied. Omission of the
+whole block preserves the container networking defaults.
+
+This policy applies to provider HTTP and DNS before startup, during refresh,
+and after recovery. TLS still verifies the provider hostname. Native routing
+uses the same default mark with automatic interface detection disabled;
+conflicting native bind/mark policies and TUN automatic routing are rejected.
+Authored resource download detours remain in effect. Capture profiles require
+system mode and a matching capture bypass mark.
+
+Changing this policy requires a service restart. Restrictive dashboard/probe
+changes still take effect when a live egress change is rejected. Before starting
+a saved core, the manager validates current metadata and saved socket ownership;
+an incompatible saved generation stays dormant until a replacement succeeds.
+The unmanaged `run` command uses native routing options directly.
 
 ## Other commands
 

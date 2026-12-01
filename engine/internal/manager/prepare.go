@@ -23,6 +23,7 @@ import (
 )
 
 type prepared struct {
+	egress         settings.EgressPolicy
 	startupTimeout time.Duration
 	core           *engine.PreparedConfig
 	config         render.Config
@@ -72,16 +73,19 @@ func prepare(ctx context.Context, generation *config.Generation, p *subs.Provide
 		return nil, err
 	}
 	cfg := generation.Settings
-	if err := runtimeConfig(config); err != nil {
+	if err := runtimeConfig(config, cfg.Egress); err != nil {
 		return nil, preparationError("prepare managed core", err, diagnostics)
 	}
 	core, err := engine.PrepareConfig(engine.RuntimeContext(ctx, diagnostics), config)
 	if err != nil {
 		return nil, preparationError("prepare managed core", err, diagnostics)
 	}
+	if err := validatePreparedEgress(core, cfg.Egress); err != nil {
+		return nil, err
+	}
 	candidates := candidateGraph(core, p, snapshots, cfg)
 	hot := engine.HotConfig{Config: config, ManagedSelectors: cfg.ManagedSelectors, SubscriptionTags: subscriptionOrigins(config, merged)}
-	return &prepared{startupTimeout: seconds(cfg.RevisionTimeout), core: core, config: config, candidates: candidates, hot: hot, providers: p, snapshots: snapshots}, nil
+	return &prepared{egress: cfg.Egress, startupTimeout: seconds(cfg.RevisionTimeout), core: core, config: config, candidates: candidates, hot: hot, providers: p, snapshots: snapshots}, nil
 }
 
 // CheckConfig compiles and checks the same managed core as the service.
@@ -94,7 +98,7 @@ func CheckConfig(ctx context.Context, generation *config.Generation, p *subs.Pro
 	if err != nil {
 		return err
 	}
-	factory := coreFactory{engine.RuntimeContext(engine.WithBasePath(ctx, base), diagnostics)}
+	factory := coreFactory{ctx: engine.RuntimeContext(engine.WithBasePath(ctx, base), diagnostics)}
 	checkErr := factory.Check(ctx, next.core)
 	if err := generation.Verify(); err != nil {
 		return err
@@ -137,7 +141,7 @@ func subscriptionOrigins(config render.Config, merged map[string]any) map[string
 	return result
 }
 
-func runtimeConfig(config render.Config) error {
+func runtimeConfig(config render.Config, egress settings.EgressPolicy) error {
 	g, err := render.NewGraph(config)
 	if err != nil {
 		return err
@@ -145,8 +149,6 @@ func runtimeConfig(config render.Config) error {
 	if _, exists := g.Entries[engine.UplinkTag]; exists {
 		return errors.New("reserved uplink tag collision")
 	}
-	outbounds, _ := config["outbounds"].([]any)
-	config["outbounds"] = append(outbounds, map[string]any{"type": "direct", "tag": engine.UplinkTag})
 	route, exists := config["route"]
 	if !exists {
 		route = map[string]any{}
@@ -156,10 +158,17 @@ func runtimeConfig(config render.Config) error {
 	if !ok {
 		return errors.New("route must be an object")
 	}
-	// Container egress follows the main default route; no WAN name is pinned.
-	if _, ok := r["auto_detect_interface"]; !ok {
+	uplink := map[string]any{"type": "direct", "tag": engine.UplinkTag}
+	if egress.SystemRouting() {
+		if err := configureNativeEgress(r, uplink, egress); err != nil {
+			return err
+		}
+	} else if _, ok := r["auto_detect_interface"]; !ok {
+		// Container egress follows the main default route.
 		r["auto_detect_interface"] = true
 	}
+	outbounds, _ := config["outbounds"].([]any)
+	config["outbounds"] = append(outbounds, uplink)
 	setTunStack(config)
 	return render.Validate(config)
 }
@@ -224,7 +233,10 @@ func seconds(n float64) time.Duration {
 	return time.Duration(n * float64(time.Second))
 }
 
-type coreFactory struct{ ctx context.Context }
+type coreFactory struct {
+	ctx    context.Context
+	egress settings.EgressPolicy
+}
 
 func (f coreFactory) Check(ctx context.Context, config *engine.PreparedConfig) error {
 	if err := ctx.Err(); err != nil {
@@ -255,14 +267,34 @@ func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
 		return nil, err
 	}
 	if entry, exists := g.Entries[engine.UplinkTag]; exists {
-		if entry["type"] != "direct" || len(entry) != 2 {
-			return nil, errors.New("saved uplink outbound is not the manager direct outbound")
+		if entry["type"] != "direct" {
+			return nil, errSavedEgress
 		}
+		mark, marked := entry["routing_mark"]
+		if marked != f.egress.SystemRouting() || marked && !matchesMark(mark, f.egress.BypassMark) {
+			return nil, errSavedEgress
+		}
+		expectedFields := 2
+		if marked {
+			expectedFields++
+		}
+		if len(entry) != expectedFields {
+			return nil, errSavedEgress
+		}
+	} else if f.egress.SystemRouting() {
+		return nil, errSavedEgress
 	} else {
-		if err := runtimeConfig(config); err != nil {
+		if err := runtimeConfig(config, f.egress); err != nil {
 			return nil, err
 		}
 	}
 	setTunStack(config)
-	return engine.PrepareConfig(f.ctx, config)
+	core, err := engine.PrepareConfig(f.ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePreparedEgress(core, f.egress); err != nil {
+		return nil, errors.Join(errSavedEgress, err)
+	}
+	return core, nil
 }
