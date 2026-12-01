@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package kernelcapture
+package recovery
 
 import (
 	"bytes"

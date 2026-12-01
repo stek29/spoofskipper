@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
 	"go4.org/netipx"
 )
 
@@ -102,9 +103,9 @@ func (p *program) checkRule(rule *nftRule, index int) ([32]byte, error) {
 // a separate stateless dump before the generation can gain any hooks.
 func (b *Backend) stageBatch(ctx context.Context, p *program, script string) error {
 	if !strings.Contains(script, "add rule ") {
-		return b.transaction(ctx, script)
+		return b.owner.Transaction(ctx, script)
 	}
-	raw, err := b.command(ctx, script, "nft", "-e", "-s", "-n", "-j", "-f", "-")
+	raw, err := b.owner.Command(ctx, script, "nft", "-e", "-s", "-n", "-j", "-f", "-")
 	if err != nil {
 		return err
 	}
@@ -143,7 +144,7 @@ func (p *program) recordEcho(raw []byte, live bool) error {
 // Verify the entire multi-transaction fill before attaching hooks. nft can
 // present the same intervals as prefixes, singletons or merged ranges.
 func (b *Backend) stageInventory(ctx context.Context, p *program) ([]byte, error) {
-	return b.command(ctx, "", "nft", "-s", "-n", "-j", "list", "table", "inet", p.table)
+	return b.owner.Command(ctx, "", "nft", "-s", "-n", "-j", "list", "table", "inet", p.table)
 }
 
 func (b *Backend) verifyStage(ctx context.Context, p *program) error {
@@ -169,7 +170,7 @@ func (p *program) verifyInventory(raw []byte, live bool) error {
 				Prio                     int
 			}
 			Counter *struct{ Name string }
-			Table   *table
+			Table   *recovery.Table
 			Set     *struct {
 				Name, Type string
 				Elem       []any
@@ -238,10 +239,10 @@ func (p *program) verifyInventory(raw []byte, live bool) error {
 			for _, e := range set.Elem {
 				obj, _ := e.(map[string]any)
 				v, _ := obj["elem"].(map[string]any)
-				if number(v["expires"]) > 60 || v["timeout"] != nil && number(v["timeout"]) != 60 {
+				if recovery.InventoryNumber(v["expires"]) > 60 || v["timeout"] != nil && recovery.InventoryNumber(v["timeout"]) != 60 {
 					return errors.New("incorrect live capture lease duration")
 				}
-				families = append(families, number(v["val"]))
+				families = append(families, recovery.InventoryNumber(v["val"]))
 			}
 			slices.Sort(families)
 			if !slices.Equal(families, []uint64{2, 10}) {

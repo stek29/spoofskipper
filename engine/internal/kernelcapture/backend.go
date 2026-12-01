@@ -10,147 +10,48 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"regexp"
-	"runtime"
-	"strings"
 
 	"github.com/stek29/spoofskipper/engine/internal/capture"
-	"github.com/stek29/spoofskipper/engine/internal/state"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
 )
 
 type Backend struct {
-	guard        *os.File
+	owner        *recovery.Owner
 	Packets      uint64
-	path         string
-	command      commandFunc
-	lease        lease
 	ifindex      int
 	slot, active string
 	fingerprint  [32]byte
 }
 
 func New(socket string) *Backend {
-	return &Backend{path: filepath.Join(filepath.Dir(socket), "capture.lease"), command: run}
+	return &Backend{owner: recovery.New(socket)}
 }
 func (b *Backend) Active() string { return b.active }
 
-type table struct {
-	Name, Comment string
-	Flags         []string
-	Handle        uint64
+func (b *Backend) Release() { b.owner.Release() }
+
+func (b *Backend) Recover(ctx context.Context) error {
+	if err := b.owner.Recover(ctx); err != nil {
+		return err
+	}
+	if b.owner.Lease().Token == "" {
+		b.clearPublished()
+	}
+	return nil
 }
 
-func (b *Backend) tables(ctx context.Context) (map[string]table, error) {
-	raw, err := b.command(ctx, "", "nft", "-j", "list", "tables", "inet")
-	if err != nil {
-		return nil, err
-	}
-	var listing struct{ Nftables []struct{ Table *table } }
-	if json.Unmarshal(raw, &listing) != nil || listing.Nftables == nil {
-		return nil, errors.New("invalid nft table inventory")
-	}
-	result := map[string]table{}
-	for _, obj := range listing.Nftables {
-		if t := obj.Table; t != nil {
-			result[t.Name] = *t
-		}
-	}
-	return result, nil
-}
-func (b *Backend) ownedTables(ctx context.Context, owned bool) (map[string]table, error) {
-	all, err := b.tables(ctx)
-	if err != nil {
-		return nil, err
-	}
-	slots := map[string]table{}
-	for _, slot := range []string{"a", "b"} {
-		if t, ok := all[b.lease.table(slot)]; ok {
-			if !owned || t.Handle == 0 || t.Comment != "ss-owner-"+b.lease.Token {
-				return nil, errors.New("capture nft table name collision")
-			}
-			slots[slot] = t
-		}
-	}
-	return slots, nil
-}
-func removeTable(t table) string { return fmt.Sprintf("delete table inet handle %d\n", t.Handle) }
-func (b *Backend) transaction(ctx context.Context, script string) error {
-	_, err := b.command(ctx, script, "nft", "-f", "-")
-	return err
-}
 func (b *Backend) digest(ctx context.Context, name string) ([32]byte, error) {
-	raw, err := b.command(ctx, "", "nft", "-s", "-n", "-j", "list", "table", "inet", name)
+	raw, err := b.owner.Command(ctx, "", "nft", "-s", "-n", "-j", "list", "table", "inet", name)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	return inventoryDigest(raw)
 }
 
-var errLeaseBusy = errors.New("capture lease has a live owner")
-
-// Cleanup is the package hook entry point. A live manager owns cleanup.
-func Cleanup(ctx context.Context, socket string) error {
-	b := New(socket)
-	err := b.Recover(ctx)
-	if errors.Is(err, errLeaseBusy) {
-		return nil
-	}
-	return err
-}
-
-var validToken = regexp.MustCompile("^[0-9a-f]{32}$")
-var validIface = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
-
-// Release relinquishes the same advisory lock used by the package crash
-// hook. Never unlink the lockfile while another process could open it.
-func (b *Backend) Release() {
-	if b.guard != nil {
-		_ = b.guard.Close()
-		b.guard = nil
-	}
-}
-
-func (b *Backend) Recover(ctx context.Context) error {
-	if _, err := os.Lstat(b.path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if err := b.lock(); err != nil {
-		return err
-	}
-	defer b.Release()
-	file, err := os.Open(b.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, 257))
-	if err != nil {
-		return err
-	}
-	var l lease
-	if len(data) > 256 {
-		return errors.New("invalid capture lease")
-	}
-	_, err = fmt.Sscan(string(data), &l.Token, &l.Table, &l.Priority, &l.Mark, &l.Mask, &l.Interface)
-	if err != nil || l.String() != string(data) || !validToken.MatchString(l.Token) || !validIface.MatchString(l.Interface) || l.Table == 0 || l.Table >= 252 && l.Table <= 255 || l.Priority == 0 || l.Priority >= 32766 || l.Mark == 0 || l.Mark&^l.Mask != 0 {
-		return errors.New("invalid capture lease")
-	}
-	b.lease = l
-	return b.Close(ctx)
-}
-
 // BeforeCore rejects reuse of a pre-existing TUN. After core startup the
 // backend binds the first attached link index and refuses a replacement.
 func (b *Backend) BeforeCore(ctx context.Context, p *capture.Plan) error {
-	raw, err := b.command(ctx, "", "ip", "-j", "link", "show")
+	raw, err := b.owner.Command(ctx, "", "ip", "-j", "link", "show")
 	if err != nil {
 		return err
 	}
@@ -172,71 +73,45 @@ func (b *Backend) disarm(ctx context.Context, cause error) error {
 	if b.slot == "" {
 		return cause
 	}
-	name := b.lease.table(b.slot)
+	name := b.owner.Lease().TableName(b.slot)
 	b.active = ""
-	return errors.Join(cause, b.transaction(ctx, fmt.Sprintf("flush chain inet %s owner_%s\nflush set inet %s lease\n", name, b.lease.Token, name)))
+	return errors.Join(cause, b.owner.Transaction(ctx, fmt.Sprintf("flush chain inet %s owner_%s\nflush set inet %s lease\n", name, b.owner.Lease().Token, name)))
 }
 
-func (b *Backend) acquire(ctx context.Context, p *capture.Plan) (err error) {
-	if err = b.lock(); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			b.Release()
-		}
-	}()
-	if runtime.GOOS != "linux" {
-		return errors.New("kernel capture requires Linux")
-	}
+func newLeaseToken() (string, error) {
 	var token [16]byte
 	if _, err := rand.Read(token[:]); err != nil {
-		return err
+		return "", err
 	}
-	h := p.Host
-	b.lease = lease{hex.EncodeToString(token[:]), h.Table, h.Priority, h.Mark, h.Mask, p.Interface}
-	if _, err := b.ownedTables(ctx, false); err != nil {
-		b.lease = lease{}
-		return err
-	}
-	if _, err := b.inspectRoutes(ctx, false); err != nil {
-		b.lease = lease{}
-		return err
-	}
-	if _, err := os.Lstat(b.path); !errors.Is(err, os.ErrNotExist) {
-		b.lease = lease{}
-		return errors.New("previous capture lease requires cleanup")
-	}
-	if err := state.Write(b.path, []byte(b.lease.String())); err != nil {
-		b.lease = lease{}
-		return err
-	}
-	return nil
+	return hex.EncodeToString(token[:]), nil
 }
 
 func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, error) {
-	if b.lease.Token == "" {
-		if err := b.acquire(ctx, p); err != nil {
+	if b.owner.Lease().Token == "" {
+		h := p.Host
+		if err := b.owner.Acquire(ctx, recovery.Lease{
+			Table: h.Table, Priority: h.Priority, Mark: h.Mark, Mask: h.Mask, Interface: p.Interface,
+		}, newLeaseToken); err != nil {
 			return nil, err
 		}
 	}
-	l := b.lease
+	l := b.owner.Lease()
 	if p.Interface != l.Interface || p.Host.Table != l.Table || p.Host.Priority != l.Priority || p.Host.Mark != l.Mark || p.Host.Mask != l.Mask {
 		return nil, errors.New("capture routing ownership changed")
 	}
 	if err := b.tunnel(ctx); err != nil {
 		return nil, b.disarm(ctx, err)
 	}
-	missing, err := b.inspectRoutes(ctx, true)
+	missing, err := b.owner.MissingRoutes(ctx, true)
 	if err != nil {
 		return nil, b.disarm(ctx, err)
 	}
-	slots, err := b.ownedTables(ctx, true)
+	slots, err := b.owner.OwnedTables(ctx, true)
 	if err != nil {
 		return nil, err
 	}
 	for _, obj := range missing {
-		if err := b.change(ctx, obj, "add"); err != nil {
+		if err := b.owner.AddRoute(ctx, obj); err != nil {
 			return nil, err
 		}
 	}
@@ -253,7 +128,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 			b.active = ""
 		}
 		if digest == b.fingerprint {
-			raw, err := b.command(ctx, "", "nft", "-j", "list", "counter", "inet", active.Name, "captured")
+			raw, err := b.owner.Command(ctx, "", "nft", "-j", "list", "counter", "inet", active.Name, "captured")
 			if err != nil {
 				return nil, err
 			}
@@ -271,7 +146,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 
 			// Keep serving the last good classifier during a failed source update.
 			renew := fmt.Sprintf("flush chain inet %s owner_%s\nflush set inet %s lease\nadd element inet %s lease { ipv4, ipv6 }\n", active.Name, l.Token, active.Name, active.Name)
-			if err := b.transaction(ctx, renew); err != nil {
+			if err := b.owner.Transaction(ctx, renew); err != nil {
 				return nil, err
 			}
 			if p.Digest == b.active {
@@ -283,7 +158,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 	if b.slot == "a" {
 		slot = "b"
 	}
-	name := l.table(slot)
+	name := l.TableName(slot)
 	prog, switchHooks, err := build(p, name, l.Token)
 	if err != nil {
 		return nil, err
@@ -291,12 +166,12 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 	if leftover, ok := slots[slot]; ok {
 		// nft can cache a removed table's interval elements when the same
 		// name is recreated within one transaction. This slot is unreachable.
-		if err = b.transaction(ctx, removeTable(leftover)); err != nil {
+		if err = b.owner.Transaction(ctx, recovery.RemoveTable(leftover)); err != nil {
 			return nil, err
 		}
 	}
 	if live {
-		switchHooks += removeTable(active)
+		switchHooks += recovery.RemoveTable(active)
 	}
 	if len(prog.batches) == 1 && len(prog.batches[0])+len(switchHooks) <= batchSize {
 		switchHooks = prog.batches[0] + switchHooks
@@ -314,7 +189,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		}
 		switchHooks = fmt.Sprintf("flush chain inet %s owner_%s\n", name, l.Token) + switchHooks
 	}
-	if _, err = b.command(ctx, switchHooks, "nft", "-c", "-f", "-"); err != nil {
+	if _, err = b.owner.Command(ctx, switchHooks, "nft", "-c", "-f", "-"); err != nil {
 		return nil, err
 	}
 	return func() error {
@@ -332,7 +207,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 				return errors.New("staged classifier changed before publication")
 			}
 		}
-		echo, err := b.command(ctx, switchHooks, "nft", "-f", "-", "-e", "-s", "-n", "-j")
+		echo, err := b.owner.Command(ctx, switchHooks, "nft", "-f", "-", "-e", "-s", "-n", "-j")
 		if err != nil {
 			return err
 		}
@@ -369,50 +244,18 @@ func (b *Backend) Sync(ctx context.Context, p *capture.Plan) error {
 }
 
 func (b *Backend) Close(ctx context.Context) error {
-	if b.lease.Token == "" {
+	if b.owner.Lease().Token == "" {
 		return nil
 	}
-	all, err := b.tables(ctx)
-	if err != nil {
+	if err := b.owner.Close(ctx); err != nil {
 		return err
 	}
-	var drops strings.Builder
-	for _, slot := range []string{"a", "b"} {
-		t, ok := all[b.lease.table(slot)]
-		if ok && t.Comment == "ss-owner-"+b.lease.Token && t.Handle != 0 {
-			drops.WriteString(removeTable(t))
-		}
-	}
-	if drops.Len() > 0 {
-		if err := b.transaction(ctx, drops.String()); err != nil {
-			return err
-		}
-	}
-	all, err = b.tables(ctx)
-	if err != nil {
-		return err
-	}
-	for _, slot := range []string{"a", "b"} {
-		if t, ok := all[b.lease.table(slot)]; ok && t.Comment == "ss-owner-"+b.lease.Token {
-			return errors.New("capture nft table survived deletion")
-		}
-	}
-	var cleanupErr error
-	for _, family := range []string{"-4", "-6"} {
-		for _, kind := range []string{"rule", "route"} {
-			cleanupErr = errors.Join(cleanupErr, b.cleanObject(ctx, object{family, kind}))
-		}
-	}
-	if cleanupErr != nil {
-		return cleanupErr
-	}
-	if err := state.Remove(b.path); err != nil {
-		return err
-	}
-	b.lease = lease{}
+	b.clearPublished()
+	return nil
+}
+
+func (b *Backend) clearPublished() {
 	b.ifindex = 0
 	b.slot = ""
 	b.active = ""
-	b.Release()
-	return nil
 }

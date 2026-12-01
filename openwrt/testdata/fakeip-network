@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Synthetic example for /etc/config/network. Uses the standard loopback interface.
+
+config interface 'ss_fakeip'
+	option proto 'none'
+	option device 'ss-tun'
+
+config rule 'ss_fakeip4_lookup'
+	option dest '198.18.0.0/15'
+	option priority '100'
+	option lookup '180'
+
+config rule6 'ss_fakeip6_lookup'
+	option dest '2001:db8:18::/48'
+	option priority '100'
+	option lookup '180'
+
+config route 'ss_fakeip4_tun'
+	option interface 'ss_fakeip'
+	option target '198.18.0.0/15'
+	option table '180'
+	option metric '100'
+
+config route6 'ss_fakeip6_tun'
+	option interface 'ss_fakeip'
+	option target '2001:db8:18::/48'
+	option table '180'
+	option metric '100'
+
+config route 'ss_fakeip4_unreachable'
+	option interface 'loopback'
+	option target '198.18.0.0/15'
+	option table '180'
+	option metric '32760'
+	option type 'unreachable'
+
+config route6 'ss_fakeip6_unreachable'
+	option interface 'loopback'
+	option target '2001:db8:18::/48'
+	option table '180'
+	option metric '32760'
+	option type 'unreachable'

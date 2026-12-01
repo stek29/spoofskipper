@@ -193,14 +193,13 @@ local default_config = {
             rcode: 'NOERROR',
             domain: config.blocked_domains,
           },
-        ] + (if std.length(ipv4_only_rule_sets) > 0 then [
-               {
-                 action: 'predefined',
-                 rcode: 'NOERROR',
-                 query_type: ['AAAA', 'HTTPS', 'SVCB'],
-                 rule_set: ipv4_only_rule_sets,
-               },
-             ] else []) + [
+        ] + [rule for rule in [
+          {
+            action: 'predefined',
+            rcode: 'NOERROR',
+            query_type: ['AAAA', 'HTTPS', 'SVCB'],
+            rule_set: ipv4_only_rule_sets,
+          },
           {
             server: 'zapret',
             query_type: ['A', 'AAAA', 'CNAME'],
@@ -219,7 +218,7 @@ local default_config = {
             query_type: ['SVCB', 'HTTPS'],
             rule_set: hijack_rule_sets,
           },
-        ] + config.extra_dns_rules,
+        ] if std.length(rule.rule_set) > 0] + config.extra_dns_rules,
       },
       inbounds: [
         { auto_route: true, strict_route: true } + config.tun { type: 'tun', tag: 'tun' },

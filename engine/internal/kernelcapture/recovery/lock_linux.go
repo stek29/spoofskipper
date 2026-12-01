@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package kernelcapture
+package recovery
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (b *Backend) lock() error {
+func (b *Owner) lock() error {
 	if b.guard != nil {
 		return nil
 	}
