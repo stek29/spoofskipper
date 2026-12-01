@@ -21,7 +21,7 @@ test:
 vet:
 	go vet -tags "$(TAGS)" ./...
 
-# Static binaries for rasputin/stekwrt (arm64) and amd64 CI runners.
+# Static Linux binaries for arm64 deployment and amd64 CI runners.
 cross:
 	for arch in arm64 amd64; do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS_BUILD) \
