@@ -89,7 +89,9 @@ available. Use the full `build` target for profiles requiring that separate API
 service. The cleanup executable links only the shared kernel-state recovery code,
 not the manager's configuration and capture compilers.
 
-Runtime dependencies are `ca-bundle`, `ip-full`, `kmod-tun`, and `nftables-json`.
+Runtime dependencies are `ca-bundle`, `ip`, `kmod-tun`, and `nftables-json`.
+The virtual `ip` dependency accepts OpenWrt's `ip-tiny` or `ip-full`; an existing
+`ip-tiny` installation does not need to be replaced.
 The SDK records these dependencies without rebuilding the kernel feed. Check
 kernel/package compatibility and enough space for installed files, dependencies,
 state, upgrade staging and rollback before installation. Compressed APK size is
