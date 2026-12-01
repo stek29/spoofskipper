@@ -5,6 +5,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -152,7 +153,7 @@ func (l *Lifecycle) applyChecked(ctx context.Context, cfg *engine.PreparedConfig
 		if err := state.Remove(l.path("sing.json")); err != nil {
 			return err
 		}
-		return errors.New("initial core startup failed")
+		return fmt.Errorf("initial core startup failed: %w", err)
 	}
 	if err := state.Write(l.path("sing.json"), old); err != nil {
 		return ErrRecovery

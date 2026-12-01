@@ -226,7 +226,11 @@ func (f coreFactory) Start(ctx context.Context, config *engine.PreparedConfig, p
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return engine.StartBootstrap(f.ctx, ctx, config, previous)
+	instance, err := engine.StartBootstrap(f.ctx, ctx, config, previous)
+	if err != nil {
+		return nil, err
+	}
+	return instance, nil
 }
 
 func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {

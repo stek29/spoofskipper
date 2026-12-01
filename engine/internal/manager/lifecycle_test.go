@@ -193,9 +193,10 @@ func TestInterruptedActivationRecoversPrevious(t *testing.T) {
 }
 
 func TestFailedFirstActivationIsNotSaved(t *testing.T) {
-	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{fail: "bad"}}
-	if err := applyLifecycleFixture(context.Background(), l, "bad", nil); err == nil {
-		t.Fatal("accepted failed start")
+	factory := &fakeFactory{startError: func(context.Context, string) error { return context.DeadlineExceeded }}
+	l := &Lifecycle{Dir: t.TempDir(), Factory: factory}
+	if err := applyLifecycleFixture(context.Background(), l, "bad", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup error lost its cause: %v", err)
 	}
 	if _, err := os.Stat(l.path("sing.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed initial config persisted")
