@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/go-jsonnet"
 
+	"github.com/stek29/spoofskipper/engine/internal/capture"
 	"github.com/stek29/spoofskipper/engine/internal/render"
 	"github.com/stek29/spoofskipper/engine/internal/settings"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
@@ -133,6 +134,18 @@ func (g *Generation) Build(ctx context.Context, merged map[string]any, managed b
 	}
 	if err == nil {
 		err = render.Validate(native)
+	}
+	if err == nil {
+		native, _, _, err = capture.Compile(native, func(path string) ([]byte, error) {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(g.configDir, path)
+			}
+			contents, err := g.sources.captureLimited(filepath.Clean(path), capture.MaxSourceBytes)
+			if err != nil {
+				return nil, err
+			}
+			return contents.Data(), nil
+		})
 	}
 	if err != nil && !g.diagnostics {
 		err = errInvalidNative

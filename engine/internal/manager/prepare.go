@@ -13,6 +13,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/capture"
 	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/engine"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
@@ -36,7 +37,17 @@ type prepared struct {
 // Render builds native config from the generation and the saved provider outputs.
 func Render(ctx context.Context, generation *config.Generation, p *subs.Providers, managed, diagnostics bool) (render.Config, error) {
 	native, _, err := build(ctx, generation, p, p.Snapshots, managed, diagnostics)
-	return native, err
+	if err != nil {
+		return nil, err
+	}
+	_, native, plan, err := capture.Compile(native, nil)
+	if err != nil {
+		return nil, preparationError("render capture", err, diagnostics)
+	}
+	if !managed && plan != nil {
+		return nil, engine.ErrCaptureUnavailable
+	}
+	return native, nil
 }
 
 func build(ctx context.Context, generation *config.Generation, p *subs.Providers, snapshots map[string]*subs.Snapshot, managed, diagnostics bool) (render.Config, map[string]any, error) {

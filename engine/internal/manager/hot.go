@@ -18,6 +18,9 @@ type hotCore interface {
 }
 
 func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept func() error) error {
+	if next.core.CapturePlan() != nil {
+		return engine.ErrCaptureUnavailable
+	}
 	if err := l.Factory.Check(ctx, next.core); err != nil {
 		return err
 	}

@@ -21,6 +21,8 @@ local default_config = {
   extra_dns_rules: [],
 
   // settings for tun inbound
+  auto_detect_interface: true,
+  kernel_capture: null,
   tun: {
     address: [
       '172.19.0.1/30',
@@ -220,12 +222,7 @@ local default_config = {
         ] + config.extra_dns_rules,
       },
       inbounds: [
-        config.tun {
-          type: 'tun',
-          tag: 'tun',
-          auto_route: true,
-          strict_route: true,
-        },
+        { auto_route: true, strict_route: true } + config.tun { type: 'tun', tag: 'tun' },
         config.dns_server {
           type: 'direct',
           tag: 'dns-server',
@@ -263,7 +260,7 @@ local default_config = {
                  },
                ],
         rule_set: config.extra_rule_sets + geosite_rule_sets,
-        auto_detect_interface: true,
+        auto_detect_interface: config.auto_detect_interface,
         default_http_client: config.default_http_client,
         default_domain_resolver: {
           server: 'default',
@@ -273,5 +270,6 @@ local default_config = {
         cache_file: config.cache_file,
         clash_api: config.clash_api,
       },
-    } + (if std.length(capture) == 0 then {} else { capture: capture }),
+    } + (if std.length(capture) == 0 then {} else { capture: capture })
+      + (if config.kernel_capture == null then {} else { kernel_capture: config.kernel_capture }),
 }

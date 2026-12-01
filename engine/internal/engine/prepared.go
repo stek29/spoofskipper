@@ -12,12 +12,14 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json/badjson"
 	"github.com/sagernet/sing/common/json/badoption"
+	"github.com/stek29/spoofskipper/engine/internal/capture"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
 	"github.com/stek29/spoofskipper/engine/internal/render"
 )
 
 // PreparedConfig owns typed core options and their canonical rendered identities.
 type PreparedConfig struct {
+	capture            *capture.Plan
 	options            option.Options
 	raw                []byte
 	graph              *render.Graph
@@ -37,7 +39,18 @@ func PrepareConfig(ctx context.Context, rendered render.Config) (*PreparedConfig
 	if err != nil {
 		return nil, coreError(ctx, err, "invalid rendered core configuration")
 	}
-	opts, err := Parse(ctx, raw)
+	_, native, plan, err := capture.Compile(rendered, nil)
+	if err != nil {
+		return nil, coreError(ctx, err, "invalid kernel capture configuration")
+	}
+	coreRaw := raw
+	if plan != nil {
+		coreRaw, err = json.Marshal(native)
+		if err != nil {
+			return nil, coreError(ctx, err, "invalid native capture configuration")
+		}
+	}
+	opts, err := Parse(ctx, coreRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +58,7 @@ func PrepareConfig(ctx context.Context, rendered render.Config) (*PreparedConfig
 	opts.RawMessage = nil
 	opts.CommentsSet = nil
 	cfg := &PreparedConfig{
-		options: opts, raw: raw, graph: graph,
+		capture: plan, options: opts, raw: raw, graph: graph,
 		outbounds:   make(map[string]int, len(opts.Outbounds)),
 		definitions: make(map[string]policy.Candidate, len(graph.Entries)),
 	}
@@ -68,6 +81,9 @@ func (c *PreparedConfig) Export() []byte { return bytes.Clone(c.raw) }
 
 // MatchesExport reports whether the durable record is the same native configuration.
 func (c *PreparedConfig) MatchesExport(raw []byte) bool { return bytes.Equal(c.raw, raw) }
+
+// CapturePlan returns the read-only prepared classifier, or nil when disabled.
+func (c *PreparedConfig) CapturePlan() *capture.Plan { return c.capture }
 
 // Graph returns the prepared read-only graph.
 func (c *PreparedConfig) Graph() *render.Graph { return c.graph }

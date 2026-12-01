@@ -9,6 +9,8 @@ import (
 	"github.com/stek29/spoofskipper/engine/internal/policy"
 )
 
+var ErrCaptureUnavailable = errors.New("kernel capture activation requires a classifier backend")
+
 type trafficTrackerContextKey struct{}
 
 // WithTrafficTracker makes subsequent cores share the same traffic windows.
@@ -18,6 +20,9 @@ func WithTrafficTracker(ctx context.Context, tracker *TrafficTracker) context.Co
 
 // StartPrepared starts a managed core with an independent copy of the options.
 func StartPrepared(ctx context.Context, cfg *PreparedConfig) (*Instance, error) {
+	if cfg.CapturePlan() != nil {
+		return nil, ErrCaptureUnavailable
+	}
 	return start(ctx, cfg.Options(), cfg.trafficDefinitions, true)
 }
 
