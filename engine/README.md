@@ -310,9 +310,13 @@ rule, capture is appended to `route.rules` and `route.final` remains the
 fallback. Logical rules are not interpreted as fallbacks.
 
 The Go engine expands `capture` to sing-box route rules. Host firewall and
-policy routing still determine which traffic reaches the TUN. Keep the
-existing router fw4 rules, ipsets, and SSH delivery until the OpenWrt phase
-implements kernel capture.
+policy routing determine which traffic reaches the TUN.
+
+The opt-in [native capture planner](internal/capture/README.md) validates
+explicitly designated native rules and local source JSON against a bounded
+kernel-compatible matcher. `check` validates it and `render` emits the native
+configuration. This planner-only build rejects runtime activation of a
+`kernel_capture` profile; it does not install firewall rules.
 
 ## Container image
 

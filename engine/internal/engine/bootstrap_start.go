@@ -19,6 +19,9 @@ const bootstrapTimeout = 30 * time.Second
 // StartBootstrap verifies the configured startup paths in a disposable box
 // before constructing the serving box. The serving context outlives startup.
 func StartBootstrap(lifetime, startup context.Context, cfg *PreparedConfig, previous map[string]string) (*Instance, error) {
+	if cfg.CapturePlan() != nil {
+		return nil, ErrCaptureUnavailable
+	}
 	ctx, cancel := context.WithCancel(startup)
 	if _, bounded := startup.Deadline(); !bounded {
 		cancel()

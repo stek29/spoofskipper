@@ -42,6 +42,20 @@ func TestShippedTemplateCapture(t *testing.T) {
 		return native
 	}
 	baseline := build(`{}`)
+	tun := baseline["inbounds"].([]any)[0].(map[string]any)
+	if tun["auto_route"] != true || tun["strict_route"] != true || baseline["route"].(map[string]any)["auto_detect_interface"] != true {
+		t.Fatal("container routing defaults changed")
+	}
+	router := build(`{ overrides(subscriptions):: {
+ tun+: {interface_name:'ss-tun',stack:'system',auto_route:false,strict_route:false,auto_redirect:false,dns_mode:'disabled'},
+ auto_detect_interface:false,
+ kernel_capture:{inbound:'tun',ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},
+ extra_route_rules:[{kernel_capture:true,inbound:'tun',outbound:'direct',ip_cidr:'192.0.2.0/24'}]
+ } }`)
+	rt := router["inbounds"].([]any)[0].(map[string]any)
+	if rt["auto_route"] != false || rt["strict_route"] != false || router["route"].(map[string]any)["auto_detect_interface"] != false {
+		t.Fatal("router overrides were overwritten")
+	}
 	empty := build(`{ overrides(subscriptions):: { capture: [] } }`)
 	if !reflect.DeepEqual(baseline, empty) {
 		t.Fatal("empty capture changed template output")

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -45,9 +46,17 @@ func (s *sources) Import(from, path string) (jsonnet.Contents, string, error) {
 }
 
 func (s *sources) capture(path string) (jsonnet.Contents, error) {
+	return s.captureLimited(path, 0)
+}
+func (s *sources) captureLimited(path string, limit int) (jsonnet.Contents, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if file, ok := s.paths[path]; ok {
+		if limit > 0 {
+			if len(file.contents.Data()) > limit {
+				return jsonnet.Contents{}, errors.New("configuration input exceeds size limit")
+			}
+		}
 		return file.contents, nil
 	}
 	resolved, err := filepath.EvalSymlinks(path)
@@ -56,12 +65,15 @@ func (s *sources) capture(path string) (jsonnet.Contents, error) {
 	}
 	contents, ok := s.resolved[resolved]
 	if !ok {
-		data, err := readSource(resolved)
+		data, err := readSourceLimited(resolved, limit)
 		if err != nil {
 			return jsonnet.Contents{}, err
 		}
 		contents = jsonnet.MakeContentsRaw(data)
 		s.resolved[resolved] = contents
+	}
+	if limit > 0 && len(contents.Data()) > limit {
+		return jsonnet.Contents{}, errors.New("configuration input exceeds size limit")
 	}
 	s.paths[path] = capturedFile{resolved: resolved, contents: contents}
 	return contents, nil
@@ -79,7 +91,7 @@ func (s *sources) verify() error {
 		if checked[resolved] {
 			continue
 		}
-		data, err := readSource(resolved)
+		data, err := readSourceLimited(resolved, len(file.contents.Data())+1)
 		if err != nil || !bytes.Equal(data, file.contents.Data()) {
 			return ErrInputsChanged
 		}
@@ -88,7 +100,7 @@ func (s *sources) verify() error {
 	return nil
 }
 
-func readSource(path string) ([]byte, error) {
+func readSourceLimited(path string, limit int) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -96,5 +108,20 @@ func readSource(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("configuration input must be a regular file")
 	}
-	return os.ReadFile(path)
+	if limit == 0 {
+		return os.ReadFile(path)
+	}
+	if info.Size() > int64(limit) {
+		return nil, errors.New("configuration input exceeds size limit")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	if len(data) > limit {
+		return nil, errors.New("configuration input exceeds size limit")
+	}
+	return data, err
 }
