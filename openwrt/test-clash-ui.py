@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import hashlib
+import runpy
+import stat
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+
+script = runpy.run_path(str(Path(__file__).with_name("stage-clash-ui.py")))
+
+
+class StageClashUI(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def archive(self, extra=None, notice=True):
+        path = self.root / "fixture.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("dist/index.html", '<script src="./assets/main.js"></script>')
+            archive.writestr("dist/assets/main.js", "void 0;")
+            if notice:
+                archive.writestr(f"dist/{script['NOTICE']}", "upstream notices\n")
+            if extra is not None:
+                archive.writestr(extra, "test")
+        return path
+
+    def test_stage_assets_and_licenses(self):
+        archive = self.archive()
+
+        def copy_fixture(url, sha256, destination):
+            if url == script["ARCHIVE_URL"]:
+                self.assertEqual(sha256, script["ARCHIVE_SHA256"])
+                destination.write_bytes(archive.read_bytes())
+            else:
+                destination.write_text("license fixture\n")
+
+        destination = self.root / "source"
+        destination.mkdir()
+        stage = script["stage"]
+        with patch.dict(stage.__globals__, download=copy_fixture):
+            stage(destination)
+        assets = destination / "clash-ui"
+        licenses = destination / "clash-ui-licenses"
+        self.assertIn("./assets/main.js", (assets / "index.html").read_text())
+        self.assertEqual((assets / "assets/main.js").read_text(), "void 0;")
+        self.assertEqual((assets / "assets/main.js").stat().st_mode & 0o777, 0o644)
+        self.assertEqual((licenses / script["NOTICE"]).read_text(), "upstream notices\n")
+        self.assertEqual((licenses / "LICENSE").read_text(), "license fixture\n")
+
+    def test_verified_download(self):
+        destination = self.root / "archive"
+        digest = hashlib.sha256(b"pinned content").hexdigest()
+
+        def curl(*args, **kwargs):
+            destination.write_bytes(b"pinned content")
+
+        with patch("subprocess.run", side_effect=curl):
+            script["download"](script["ARCHIVE_URL"], digest, destination)
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                script["download"](script["ARCHIVE_URL"], "0" * 64, destination)
+
+    def test_rejects_traversal_and_symlinks(self):
+        symlink = zipfile.ZipInfo("dist/link")
+        symlink.create_system = 3
+        symlink.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for entry in ("dist/../escape", "/dist/escape", symlink):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(ValueError, "unsafe dashboard archive entry"):
+                    script["extract"](self.archive(extra=entry), self.root / "assets")
+                self.assertFalse((self.root / "assets").exists())
+
+    def test_requires_notice(self):
+        with self.assertRaisesRegex(ValueError, "missing dashboard file"):
+            script["extract"](self.archive(notice=False), self.root / "assets")
+
+
+if __name__ == "__main__":
+    unittest.main()

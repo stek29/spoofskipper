@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+import unittest
+
+from release import check_releases
+
+
+def release(version, revision="abc", draft=False):
+    return {"tag_name": f"openwrt-v{version}-r1", "target_commitish": revision, "draft": draft}
+
+
+class ReleasePolicy(unittest.TestCase):
+    def test_numeric_version_order_and_other_products(self):
+        older = release("2.0.0")
+        other = {**older, "tag_name": "engine-v222"}
+        self.assertIsNone(check_releases([other, older], "openwrt-v10.0.0-r1", "abc"))
+
+    def test_no_downgrade_even_after_partial_deployment(self):
+        with self.assertRaisesRegex(ValueError, "behind"):
+            check_releases([release("11.0.0")], "openwrt-v10.0.0-r1", "abc")
+
+    def test_write_once_for_drafts_and_published_versions(self):
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                existing = release("2.0.0", draft=draft)
+                self.assertIs(check_releases([existing], existing["tag_name"], "abc"), existing)
+                with self.assertRaisesRegex(ValueError, "another revision"):
+                    check_releases([existing], existing["tag_name"], "def")
+
+
+if __name__ == "__main__":
+    unittest.main()
