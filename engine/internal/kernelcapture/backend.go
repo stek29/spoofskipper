@@ -5,7 +5,6 @@ package kernelcapture
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -45,7 +44,7 @@ func (b *Backend) digest(ctx context.Context, name string) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return inventoryDigest(raw)
+	return inventoryDigest(raw, true)
 }
 
 // BeforeCore rejects reuse of a pre-existing TUN. After core startup the
@@ -203,7 +202,11 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 			if err != nil {
 				return err
 			}
-			if sha256.Sum256(inventory) != prog.verified {
+			digest, err := inventoryDigest(inventory, false)
+			if err != nil {
+				return err
+			}
+			if digest != prog.verified {
 				return errors.New("staged classifier changed before publication")
 			}
 		}
@@ -226,7 +229,7 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		if err = prog.verifyInventory(observed, true); err != nil {
 			return b.disarm(ctx, err)
 		}
-		fingerprint, err := inventoryDigest(observed)
+		fingerprint, err := inventoryDigest(observed, true)
 		if err != nil {
 			return b.disarm(ctx, err)
 		}
