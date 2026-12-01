@@ -50,7 +50,11 @@ and their results appear in status and logs.
 - `spoofskipper ctl refresh` forces a subscription refresh. `SIGUSR1`
   requests the same operation.
 - `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
-  in the `runtime` section enables the optional HTTP dashboard.
+  in the `runtime` section enables the optional read-only HTTP dashboard.
+  The page uses embedded Go HTML templates and a local stylesheet, with compact
+  tables for selectors, candidates and passive traffic. It requires no JavaScript
+  or external assets; reload the page to update. `/status` serves the same JSON
+  as the control command.
 
 The service emits JSON events with redacted errors and suppresses core
 logs by default. `serve -diagnostics` can expose configuration values in

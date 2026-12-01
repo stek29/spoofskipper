@@ -4,66 +4,105 @@ package control
 
 import (
 	"bytes"
+	"embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
+	"slices"
+	"time"
 )
 
 const dashboardCSP = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-same-origin"
 
-const dashboardCSS = `
-:root { color-scheme: light dark; --line: light-dark(#c7d0cf, #445856); --ink: light-dark(#172c2a, #e1efed); --page: light-dark(#edf3ef, #152320); --card: light-dark(#fff, #20332f); --accent: light-dark(#165d54, #8ee1c9); }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.5 Georgia, serif; }
-main { max-width: 62rem; margin: auto; padding: 2rem clamp(1rem, 4vw, 3rem); }
-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .75rem; border-bottom: .2rem solid var(--accent); margin-bottom: 1.25rem; }
-h1, h2 { margin: 0 0 .4rem; line-height: 1.2; }
-a { color: var(--accent); }
-section { margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); background: var(--card); }
-dt { font-weight: bold; color: var(--accent); }
-dd { margin: 0 0 .65rem 1rem; }
-dd, li, code { overflow-wrap: anywhere; }
-code { font: .9em/1.5 Menlo, "DejaVu Sans Mono", monospace; }
-dl, ul { margin: .4rem 0; }
-summary { cursor: pointer; }
-`
+//go:embed dashboard.html
+var dashboardTemplates embed.FS
 
-var statusPage = template.Must(template.New("status").Funcs(template.FuncMap{
-	"object": func(value any) map[string]any {
-		object, _ := value.(map[string]any)
-		return object
+//go:embed dashboard.css
+var dashboardCSS string
+
+var statusPage = template.Must(template.New("dashboard.html").Funcs(template.FuncMap{
+	"text":      dashboardText,
+	"number":    dashboardNumber,
+	"timestamp": dashboardTimestamp,
+	"probes":    dashboardProbes,
+	"selected":  dashboardSelected,
+	"duration": func(value any) string {
+		n, ok := value.(json.Number)
+		if !ok {
+			return "-"
+		}
+		ns, err := n.Int64()
+		if err != nil {
+			return "-"
+		}
+		return time.Duration(ns).String()
 	},
-	"list": func(value any) []any {
-		list, _ := value.([]any)
-		return list
-	},
-}).Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>spoofskipper status</title>
-  <link rel="stylesheet" href="/style.css">
-</head>
-<body><main>
-  <header><h1>spoofskipper status</h1><a href="/status">JSON status</a></header>
-  <section><h2>Engine</h2>
-  {{if .}}
-    <dl>{{range $key, $value := .}}{{if ne $key "measurements"}}
-      <dt>{{$key}}</dt><dd>{{template "value" $value}}</dd>
-    {{end}}{{end}}</dl>
-  {{else}}<p>Waiting for status.</p>{{end}}
-  </section>
-  {{with index . "measurements"}}<section><h2>Measurements</h2>{{template "value" .}}</section>{{end}}
-</main></body>
-</html>
-{{define "value"}}
-  {{if $fields := object .}}<dl>{{range $key, $value := $fields}}<dt>{{$key}}</dt><dd>{{template "value" $value}}</dd>{{end}}</dl>
-  {{else if $items := list .}}<ul>{{range $items}}<li>{{template "value" .}}</li>{{end}}</ul>
-  {{else if eq . nil}}<span>Unavailable</span>
-  {{else}}<code>{{.}}</code>{{end}}
-{{end}}`))
+}).ParseFS(dashboardTemplates, "dashboard.html"))
+
+func dashboardText(value any) string {
+	if value == nil || value == "" {
+		return "-"
+	}
+	return fmt.Sprint(value)
+}
+
+func dashboardNumber(value any, digits int) string {
+	n, ok := value.(json.Number)
+	if !ok {
+		return "-"
+	}
+	f, err := n.Float64()
+	if err != nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.*f", digits, f)
+}
+
+func dashboardTimestamp(value any) string {
+	s, _ := value.(string)
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil || t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+type dashboardProbe struct {
+	Kind          string
+	Last, Outcome any
+}
+
+func dashboardProbes(candidate map[string]any) []dashboardProbe {
+	last, _ := candidate["last"].(map[string]any)
+	outcomes, _ := candidate["outcomes"].(map[string]any)
+	kinds := []string{"gate", "throttle", "throughput"}
+	for _, fields := range []map[string]any{last, outcomes} {
+		for kind := range fields {
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+	}
+	slices.Sort(kinds[3:])
+	result := make([]dashboardProbe, 0, len(kinds))
+	for _, kind := range kinds {
+		result = append(result, dashboardProbe{kind, last[kind], outcomes[kind]})
+	}
+	return result
+}
+
+func dashboardSelected(tag any, selectors any) bool {
+	items, _ := selectors.([]any)
+	for _, item := range items {
+		selector, _ := item.(map[string]any)
+		if tag != nil && tag == selector["selected"] {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", dashboardCSP)
