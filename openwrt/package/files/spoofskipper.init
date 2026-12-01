@@ -1,0 +1,58 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Consumed by /etc/rc.common when it sources this file.
+# shellcheck disable=SC2034
+START=95 STOP=10 USE_PROCD=1
+
+PROG=/usr/bin/spoofskipper
+CLEANUP=/usr/libexec/spoofskipper-capture-cleanup
+CONFIG_DIR=/etc/spoofskipper
+CONFIG_FILE=spoofskipper.jsonnet
+STATE_DIR=/etc/spoofskipper/state
+RUNTIME_DIR=/var/run/spoofskipper
+SOCKET="$RUNTIME_DIR/manager.sock"
+
+extra_command "refresh" "Refresh provider subscriptions"
+extra_command "resync" "Request capture reconciliation"
+
+start_service() {
+	# The SDK calls start on upgrade, including when the service was stopped.
+	# Preserve procd's registration when skipping that implicit start.
+	if [ "${PKG_UPGRADE:-}" = 1 ]; then
+		(service_running) || exit 0
+	fi
+	[ -r "$CONFIG_DIR/$CONFIG_FILE" ] || return 0
+	(umask 077; mkdir -p "$STATE_DIR" "$RUNTIME_DIR") || return 1
+
+	procd_open_instance
+	procd_set_param command "$CLEANUP" -socket "$SOCKET" -supervise "$PROG" serve \
+		-config-dir "$CONFIG_DIR" -config "$CONFIG_FILE" \
+		-state-dir "$STATE_DIR" -socket "$SOCKET" \
+		-measurements-path "$RUNTIME_DIR/measurements.json"
+	# Re-registering the service after an APK upgrade detects replaced binaries.
+	procd_set_param file "$PROG" "$CLEANUP"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param term_timeout 20
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+service_stopped() {
+	# Wait through procd's 20s deadline. Actual cleanup has its own budget.
+	"$CLEANUP" -socket "$SOCKET" -wait 22s
+}
+
+reload_service() {
+	"$PROG" ctl reload -socket "$SOCKET"
+}
+
+refresh() {
+	"$PROG" ctl refresh -socket "$SOCKET"
+}
+
+resync() {
+	[ -S "$SOCKET" ] || return 0
+	"$PROG" ctl resync -socket "$SOCKET" >/dev/null
+}

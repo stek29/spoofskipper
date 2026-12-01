@@ -3,6 +3,8 @@
 package policy
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,5 +88,101 @@ func TestCheckpointRestoresMatchingPathAndRearmsWork(t *testing.T) {
 	}
 	if newStore, err = OpenStore(path, now.Add(-time.Second)); err == nil || newStore.Restore(key, identity) != nil {
 		t.Fatal("backwards clock restored evidence")
+	}
+}
+
+func TestCheckpointWritesOnlyPersistedChangesUnlessForced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "measurements.json")
+	now := time.Unix(20000, 0)
+	key, err := SampleKey(map[string]any{"tag": "a", "type": "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := sampleAt(now.Add(-time.Minute), 42)
+	state := CheckpointState{
+		Samples:  map[Key]*Sample{key: sample},
+		Paths:    map[Key]string{key: PathDigest(PathIdentity{Key: key})},
+		Rotation: map[string]time.Time{"a": now},
+	}
+	store, err := OpenStore(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := func(at time.Time, force bool) []byte {
+		t.Helper()
+		if err := store.Checkpoint(at, state, force); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	initial := checkpoint(now.Add(checkpointInterval), false)
+	sample.Outcomes[measure.Gate] = "not a persistable outcome"
+	if got := checkpoint(now.Add(2*checkpointInterval), false); !bytes.Equal(initial, got) {
+		t.Fatal("periodic checkpoint rewrote unchanged persistent data")
+	}
+
+	reopenAt := now.Add(3 * checkpointInterval)
+	store, err = OpenStore(path, reopenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := checkpoint(reopenAt.Add(checkpointInterval), false); !bytes.Equal(initial, got) {
+		t.Fatal("periodic checkpoint rewrote the state loaded on open")
+	}
+	forced := checkpoint(reopenAt.Add(2*checkpointInterval), true)
+	if bytes.Equal(initial, forced) {
+		t.Fatal("forced checkpoint did not write unchanged data")
+	}
+	state.Interrupted = []Interruption{{Test: Test{key, measure.Throughput}, Provider: "a"}}
+	if got := checkpoint(reopenAt.Add(3*checkpointInterval), false); bytes.Equal(forced, got) {
+		t.Fatal("periodic checkpoint missed a change to persisted probe state")
+	}
+}
+
+func TestCheckpointRetriesFailedUnchangedForcedSave(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	path := filepath.Join(dir, "measurements.json")
+	now := time.Unix(20000, 0)
+	store, err := OpenStore(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := CheckpointState{}
+	if err := store.Checkpoint(now, state, true); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+".held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	failedAt := now.Add(time.Second)
+	if err := store.Checkpoint(failedAt, state, true); !errors.Is(err, errStateWrite) {
+		t.Fatalf("forced checkpoint error = %v", err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+".held", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Checkpoint(failedAt.Add(checkpointInterval), state, false); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(before, after) {
+		t.Fatal("next periodic checkpoint skipped the failed forced save")
 	}
 }

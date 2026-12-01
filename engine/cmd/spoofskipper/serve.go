@@ -26,6 +26,7 @@ func cmdServe(args []string) error {
 	f.SetOutput(io.Discard)
 	bindConfigFlags(f, &options.ConfigDir, &options.Config, &options.Diagnostics)
 	f.StringVar(&options.StateDir, "state-dir", "/data", "private runtime state directory")
+	f.StringVar(&options.MeasurementsPath, "measurements-path", "", "measurement checkpoint file (default <state-dir>/measurements.json)")
 	f.StringVar(&options.Socket, "socket", "", "control socket (default <state-dir>/manager.sock)")
 	if err := f.Parse(args); err != nil {
 		return errors.New("invalid serve flags")
@@ -70,7 +71,26 @@ func cmdServe(args []string) error {
 			}
 		}
 	}()
-	return s.Run(ctx)
+	return runService(ctx, s.Run, s.ShutdownTimeout)
+}
+
+func runService(ctx context.Context, run func(context.Context) error, shutdownTimeout func() time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+
+	timer := time.NewTimer(shutdownTimeout())
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return errors.New("manager shutdown timed out")
+	}
 }
 
 func cmdCtl(args []string) error {

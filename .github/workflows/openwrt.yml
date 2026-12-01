@@ -1,0 +1,98 @@
+name: OpenWrt APK
+on:
+  push:
+    paths: &paths
+      - 'engine/**'
+      - 'openwrt/**'
+      - '.env'
+      - '.github/workflows/openwrt.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: 'APK version (X.Y.Z). Defaults to VERSION_ENGINE.0.0.'
+        type: string
+permissions:
+  contents: read
+env:
+  OPENWRT_SDK_URL: https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+  OPENWRT_SDK_SHA256: 1c04ac47bdfc361d6aab299eb520d570e368013dedcb8d29cf39dc7168ae642e
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Install SDK prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file gawk libncurses-dev python3-setuptools rsync shellcheck unzip wget zstd
+      - name: Check package scripts
+        run: |
+          shellcheck openwrt/build.sh openwrt/test-init.sh \
+            openwrt/package/files/spoofskipper.init openwrt/package/files/spoofskipper.hotplug \
+            openwrt/package/files/fw4-resync
+          bash openwrt/test-init.sh
+      - name: Fetch the pinned OpenWrt SDK
+        run: |
+          sdk_archive="$RUNNER_TEMP/openwrt-sdk.tar.zst"
+          curl --fail --location --retry 3 "$OPENWRT_SDK_URL" -o "$sdk_archive"
+          printf '%s  %s\n' "$OPENWRT_SDK_SHA256" "$sdk_archive" | sha256sum --check
+          sdk_dir="$RUNNER_TEMP/openwrt-sdk"
+          mkdir "$sdk_dir"
+          tar --zstd -xf "$sdk_archive" -C "$sdk_dir" --strip-components=1
+          printf 'OPENWRT_SDK_DIR=%s\n' "$sdk_dir" >> "$GITHUB_ENV"
+      - name: Build and verify the APK
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+          GOOS: linux
+          GOARCH: arm64
+        run: |
+          binary_dir="$RUNNER_TEMP/arm64"
+          output_dir="$RUNNER_TEMP/openwrt-artifacts"
+          epoch="$(git show -s --format=%ct HEAD)"
+          if [[ -z "$PACKAGE_VERSION" ]]; then
+            engine_version="$(sed -nE 's/^VERSION_ENGINE=([1-9][0-9]*)$/\1/p' .env)"
+            [[ "$engine_version" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid VERSION_ENGINE' >&2; exit 1; }
+            PACKAGE_VERSION="$engine_version.0.0"
+          fi
+          make -C engine build OUT="$binary_dir"
+          CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
+            -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
+          bash openwrt/build.sh "$OPENWRT_SDK_DIR" "$PACKAGE_VERSION" \
+            "$binary_dir" "$output_dir" "$epoch"
+          apk_file="$output_dir/spoofskipper-$PACKAGE_VERSION-r1.apk"
+          apk_tool="$OPENWRT_SDK_DIR/staging_dir/host/bin/apk"
+          "$apk_tool" adbdump "$apk_file" > "$output_dir/package-metadata.txt"
+          grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/package-metadata.txt"
+          for dependency in ca-bundle ip-full kmod-tun nftables-json; do
+            grep -qE "^ *- $dependency(>|=|$)" "$output_dir/package-metadata.txt"
+          done
+          extracted="$(mktemp -d)"
+          "$apk_tool" extract --allow-untrusted --no-chown --destination "$extracted" "$apk_file"
+          cmp "$binary_dir/spoofskipper" "$extracted/usr/bin/spoofskipper"
+          cmp "$binary_dir/spoofskipper-capture-cleanup" "$extracted/usr/libexec/spoofskipper-capture-cleanup"
+          cmp openwrt/package/files/spoofskipper.keep "$extracted/lib/upgrade/keep.d/spoofskipper"
+          (
+            cd "$output_dir"
+            sha256sum ./*.apk > SHA256SUMS
+          )
+          {
+            printf 'revision=%s\n' "$(git rev-parse HEAD)"
+            printf 'source_date_epoch=%s\n' "$epoch"
+            printf 'sdk_url=%s\n' "$OPENWRT_SDK_URL"
+            printf 'sdk_sha256=%s\n' "$OPENWRT_SDK_SHA256"
+            go version -m "$binary_dir/spoofskipper"
+          } > "$output_dir/build-info.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spoofskipper-openwrt-aarch64_cortex-a53
+          path: ${{ runner.temp }}/openwrt-artifacts/
+          if-no-files-found: error
+          retention-days: 7
