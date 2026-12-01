@@ -84,7 +84,8 @@ mark bits that do not overlap other routing/firewall services. The manager requi
 incompatible saved state and requires a restart to change the egress policy.
 
 The runtime needs `/dev/net/tun`, network administration privileges, `nft` with
-JSON inventory support and `ip-full` with JSON/detailed rule and route output.
+JSON inventory support and iproute2's `ip` with JSON/detailed rule and route output.
+OpenWrt's `ip-tiny` and `ip-full` both provide the required operations.
 It requires an unused TUN name, binds the created interface by index, and installs
 IPv4/IPv6 rules and defaults only in the configured table/priority. It refuses
 foreign ownership collisions. Existing routing rules at earlier priorities still
