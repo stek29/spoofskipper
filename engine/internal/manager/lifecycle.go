@@ -3,7 +3,6 @@
 package manager
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/engine"
+	"github.com/stek29/spoofskipper/engine/internal/settings"
 	"github.com/stek29/spoofskipper/engine/internal/state"
 )
 
@@ -30,16 +30,19 @@ type Core interface {
 }
 
 type Factory interface {
-	Check(context.Context, []byte) error
-	Start(context.Context, []byte) (Core, error)
+	Check(context.Context, *engine.PreparedConfig) error
+	Start(context.Context, *engine.PreparedConfig, map[string]string) (Core, error)
+	PrepareSaved([]byte) (*engine.PreparedConfig, error)
 }
 
 type Lifecycle struct {
-	Dir     string
-	Factory Factory
-	Core    Core
-	Current []byte
-	Log     func(string, map[string]any)
+	Dir            string
+	Factory        Factory
+	Core           Core
+	current        []byte
+	active         *engine.PreparedConfig
+	startupTimeout time.Duration
+	Log            func(string, map[string]any)
 
 	hot      *engine.HotConfig
 	retired  engine.RetiredLeaves
@@ -79,7 +82,11 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	core, err := l.Factory.Start(ctx, raw)
+	cfg, err := l.Factory.PrepareSaved(raw)
+	var core Core
+	if err == nil {
+		core, err = l.start(ctx, cfg, nil, 0)
+	}
 	if err != nil {
 		if interrupted {
 			return ErrRecovery
@@ -87,37 +94,24 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 		l.event("saved_config_failed")
 		return nil
 	}
-	l.Core, l.Current = core, raw
-	if err := state.Remove(l.path("activating")); err != nil {
+	l.Core, l.current, l.active = core, raw, cfg
+	if err := l.finishStartup(core); err != nil {
 		return err
 	}
 	l.event("saved_config_started")
 	return nil
 }
 
-// Apply is called only after probes have been cancelled and drained. It keeps
-// the previous file and marker until the new core has started successfully.
-func (l *Lifecycle) Apply(ctx context.Context, raw []byte, managed []string, members map[string][]string) error {
-	if bytes.Equal(raw, l.Current) && l.Core != nil {
-		return nil
-	}
-	if err := l.Factory.Check(ctx, raw); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return l.applyChecked(ctx, raw, managed, members)
-}
-
-func (l *Lifecycle) applyChecked(ctx context.Context, raw []byte, managed []string, members map[string][]string) error {
-	if bytes.Equal(raw, l.Current) && l.Core != nil {
+// applyChecked runs after probes have drained and the option tree has been checked.
+func (l *Lifecycle) applyChecked(ctx context.Context, cfg *engine.PreparedConfig, managed []string, timeout time.Duration) error {
+	if cfg.MatchesExport(l.current) && l.Core != nil {
+		l.startupTimeout = timeout
 		return nil
 	}
 	if err := l.closeRetired(); err != nil {
 		return err
 	}
-	old := l.Current
+	old, oldConfig := l.current, l.active
 	choices := map[string]string{}
 	if l.Core != nil {
 		choices = l.Core.Selections()
@@ -130,6 +124,7 @@ func (l *Lifecycle) applyChecked(ctx context.Context, raw []byte, managed []stri
 			return err
 		}
 	}
+	raw := cfg.Export()
 	if err := state.Write(l.path("sing.json"), raw); err != nil {
 		return err
 	}
@@ -140,20 +135,11 @@ func (l *Lifecycle) applyChecked(ctx context.Context, raw []byte, managed []stri
 		}
 		l.Core = nil
 	}
-	core, err := l.Factory.Start(ctx, raw)
+	core, err := l.start(ctx, cfg, applicableChoices(cfg, managed, choices), timeout)
 	if err == nil {
-		for _, tag := range managed {
-			if choice := choices[tag]; choice != "" && slices.Contains(members[tag], choice) {
-				if err = core.Select(tag, choice); err != nil {
-					break
-				}
-			}
-		}
-	}
-	if err == nil {
-		l.Core, l.Current = core, bytes.Clone(raw)
-		if err := state.Remove(l.path("activating")); err != nil {
-			return ErrRecovery
+		l.Core, l.current, l.active, l.startupTimeout = core, raw, cfg, timeout
+		if err := l.finishStartup(core); err != nil {
+			return err
 		}
 		l.event("activation_succeeded")
 		return nil
@@ -174,24 +160,49 @@ func (l *Lifecycle) applyChecked(ctx context.Context, raw []byte, managed []stri
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	core, err = l.Factory.Start(ctx, old)
+	core, err = l.start(ctx, oldConfig, applicableChoices(oldConfig, managed, choices), l.startupTimeout)
 	if err != nil {
 		l.event("rollback_failed")
 		return ErrRecovery
 	}
-	l.Core, l.Current = core, old
-	for _, tag := range managed {
-		if choice := choices[tag]; choice != "" {
-			if err := core.Select(tag, choice); err != nil {
-				return ErrRecovery
-			}
-		}
-	}
-	if err := state.Remove(l.path("activating")); err != nil {
-		return ErrRecovery
+	l.Core, l.current, l.active = core, old, oldConfig
+	if err := l.finishStartup(core); err != nil {
+		return err
 	}
 	l.event("rollback_succeeded")
 	return ErrRolledBack
+}
+
+func (l *Lifecycle) finishStartup(core Core) error {
+	if err := state.Remove(l.path("activating")); err != nil {
+		return ErrRecovery
+	}
+	if bootstrap, ok := core.(interface{ CommitBootstrapSelections() error }); ok {
+		if err := bootstrap.CommitBootstrapSelections(); err != nil {
+			return ErrRecovery
+		}
+	}
+	return nil
+}
+
+func (l *Lifecycle) start(ctx context.Context, cfg *engine.PreparedConfig, choices map[string]string, timeout time.Duration) (Core, error) {
+	if timeout <= 0 {
+		timeout = seconds(settings.Defaults().RevisionTimeout)
+	}
+	startupCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return l.Factory.Start(startupCtx, cfg, choices)
+}
+
+func applicableChoices(cfg *engine.PreparedConfig, managed []string, previous map[string]string) map[string]string {
+	choices := make(map[string]string, len(managed))
+	for _, tag := range managed {
+		choice := previous[tag]
+		if choice != "" && slices.Contains(cfg.Graph().Dependencies(tag, true), choice) {
+			choices[tag] = choice
+		}
+	}
+	return choices
 }
 
 func (l *Lifecycle) Close() error {

@@ -309,6 +309,11 @@ docker compose exec sing-tun spoofskipper ctl refresh
 
 For details, see [the engine README](engine/README.md#manager).
 
+On a cold start, the manager establishes working configured outbound paths
+before loading missing rule sets and the Clash UI. Readiness is reported only
+after the serving core starts. Bootstrap does not add a direct download
+fallback; keep the configured proxy and DNS dependencies reachable.
+
 ### finding a strategy
 `blockcheck2` is bundled in the zapret2 image. run it in a one-off container, so the running
 `nfqws2` and its nftables rules don't interfere with the tests:

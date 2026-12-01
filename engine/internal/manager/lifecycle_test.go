@@ -3,18 +3,23 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/stek29/spoofskipper/engine/internal/engine"
+	"github.com/stek29/spoofskipper/engine/internal/render"
 	"github.com/stek29/spoofskipper/engine/internal/state"
 )
 
 type fakeCore struct {
 	selected map[string]string
 	closed   bool
+	commit   func() error
 }
 
 func (c *fakeCore) Close() error                  { c.closed = true; return nil }
@@ -24,36 +29,89 @@ func (c *fakeCore) DialContext(context.Context, string, string, string) (net.Con
 	return nil, errors.New("unused")
 }
 
-type fakeFactory struct {
-	starts  []string
-	fail    string
-	reject  string
-	onStart func(string)
+func (c *fakeCore) CommitBootstrapSelections() error {
+	if c.commit != nil {
+		return c.commit()
+	}
+	return nil
 }
 
-func (f *fakeFactory) Check(_ context.Context, b []byte) error {
-	if string(b) == f.reject {
+type fakeFactory struct {
+	starts     []string
+	fail       string
+	reject     string
+	onStart    func(string)
+	startError func(context.Context, string) error
+	commit     func(string) error
+}
+
+func (f *fakeFactory) Check(_ context.Context, cfg *engine.PreparedConfig) error {
+	if log := cfg.Options().Log; log != nil && log.Level == f.reject {
 		return errors.New("invalid")
 	}
 	return nil
 }
-func (f *fakeFactory) Start(_ context.Context, b []byte) (Core, error) {
-	f.starts = append(f.starts, string(b))
-	if f.onStart != nil {
-		f.onStart(string(b))
+func (f *fakeFactory) Start(ctx context.Context, cfg *engine.PreparedConfig, previous map[string]string) (Core, error) {
+	name := ""
+	if log := cfg.Options().Log; log != nil {
+		name = log.Level
 	}
-	if string(b) == f.fail {
+	f.starts = append(f.starts, name)
+	if f.onStart != nil {
+		f.onStart(name)
+	}
+	if f.startError != nil {
+		if err := f.startError(ctx, name); err != nil {
+			return nil, err
+		}
+	}
+	if name != "" && name == f.fail {
 		return nil, errors.New("failed")
 	}
-	return &fakeCore{selected: map[string]string{}}, nil
+	if previous == nil {
+		previous = make(map[string]string)
+	}
+	core := &fakeCore{selected: previous}
+	if f.commit != nil {
+		commit := f.commit
+		core.commit = func() error { return commit(name) }
+	}
+	return core, nil
+}
+
+func (f *fakeFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
+	config, err := render.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	return engine.PrepareConfig(engine.BaseContext(context.Background()), config)
+}
+
+func lifecycleFixture(name string) []byte {
+	return []byte(`{"log":{"level":"` + name + `"},"outbounds":[{"outbounds":["leaf"],"tag":"owned","type":"selector"},{"tag":"leaf","type":"direct"}]}`)
+}
+
+func applyLifecycleFixture(ctx context.Context, l *Lifecycle, name string, managed []string) error {
+	cfg, err := l.Factory.PrepareSaved(lifecycleFixture(name))
+	if err != nil {
+		return err
+	}
+	if err := l.Factory.Check(ctx, cfg); err != nil {
+		return err
+	}
+	return l.applyChecked(ctx, cfg, managed, 0)
 }
 
 func TestActivationMarkerFailureIsFatal(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeFactory{}
 	l := &Lifecycle{Dir: t.TempDir(), Factory: f}
-	if err := l.Apply(ctx, []byte("old"), nil, nil); err != nil {
+	if err := applyLifecycleFixture(ctx, l, "old", nil); err != nil {
 		t.Fatal(err)
+	}
+	f.commit = func(name string) error {
+		t.Errorf("committed bootstrap selection for %s after marker failure", name)
+		return nil
 	}
 	f.onStart = func(raw string) {
 		if raw != "new" {
@@ -69,7 +127,7 @@ func TestActivationMarkerFailureIsFatal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := l.Apply(ctx, []byte("new"), nil, nil); !errors.Is(err, ErrRecovery) {
+	if err := applyLifecycleFixture(ctx, l, "new", nil); !errors.Is(err, ErrRecovery) {
 		t.Fatalf("want fatal recovery error, got %v", err)
 	}
 }
@@ -78,20 +136,20 @@ func TestActivationRollback(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeFactory{}
 	l := &Lifecycle{Dir: t.TempDir(), Factory: f}
-	if err := l.Apply(ctx, []byte("old"), nil, nil); err != nil {
+	if err := applyLifecycleFixture(ctx, l, "old", nil); err != nil {
 		t.Fatal(err)
 	}
 	old := l.Core.(*fakeCore)
 	old.selected["owned"] = "leaf"
 	old.selected["revoked"] = "other"
 	f.fail = "new"
-	if err := l.Apply(ctx, []byte("new"), []string{"owned"}, nil); !errors.Is(err, ErrRolledBack) {
+	if err := applyLifecycleFixture(ctx, l, "new", []string{"owned"}); !errors.Is(err, ErrRolledBack) {
 		t.Fatal(err)
 	}
-	if !old.closed || string(l.Current) != "old" || l.Core.Selections()["owned"] != "leaf" || l.Core.Selections()["revoked"] != "" {
+	if !old.closed || !bytes.Equal(l.current, lifecycleFixture("old")) || l.Core.Selections()["owned"] != "leaf" || l.Core.Selections()["revoked"] != "" {
 		t.Fatal("rollback failed to preserve owned selection")
 	}
-	if raw, _ := os.ReadFile(l.path("sing.json")); string(raw) != "old" {
+	if raw, _ := os.ReadFile(l.path("sing.json")); !bytes.Equal(raw, lifecycleFixture("old")) {
 		t.Fatal("live file differs")
 	}
 	if _, err := os.Stat(l.path("activating")); !errors.Is(err, os.ErrNotExist) {
@@ -103,11 +161,11 @@ func TestInvalidConfigDoesNotStopCore(t *testing.T) {
 	ctx := context.Background()
 	f := &fakeFactory{reject: "bad"}
 	l := &Lifecycle{Dir: t.TempDir(), Factory: f}
-	if err := l.Apply(ctx, []byte("old"), nil, nil); err != nil {
+	if err := applyLifecycleFixture(ctx, l, "old", nil); err != nil {
 		t.Fatal(err)
 	}
 	core := l.Core.(*fakeCore)
-	if err := l.Apply(ctx, []byte("bad"), nil, nil); err == nil {
+	if err := applyLifecycleFixture(ctx, l, "bad", nil); err == nil {
 		t.Fatal("accepted invalid config")
 	}
 	if core.closed || l.Core != core {
@@ -118,24 +176,82 @@ func TestInvalidConfigDoesNotStopCore(t *testing.T) {
 func TestInterruptedActivationRecoversPrevious(t *testing.T) {
 	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{}}
 	for name, value := range map[string]string{"sing.json": "bad", "sing.prev.json": "good", "activating": "yes"} {
-		if err := state.Write(l.path(name), []byte(value)); err != nil {
+		raw := []byte(value)
+		if name != "activating" {
+			raw = lifecycleFixture(value)
+		}
+		if err := state.Write(l.path(name), raw); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := l.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if string(l.Current) != "good" {
+	if !bytes.Equal(l.current, lifecycleFixture("good")) {
 		t.Fatal("started uncommitted configuration")
 	}
 }
 
 func TestFailedFirstActivationIsNotSaved(t *testing.T) {
 	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{fail: "bad"}}
-	if err := l.Apply(context.Background(), []byte("bad"), nil, nil); err == nil {
+	if err := applyLifecycleFixture(context.Background(), l, "bad", nil); err == nil {
 		t.Fatal("accepted failed start")
 	}
 	if _, err := os.Stat(l.path("sing.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed initial config persisted")
+	}
+}
+
+func TestStartupTimeoutLeavesFreshRollbackBudget(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeFactory{}
+	l := &Lifecycle{Dir: t.TempDir(), Factory: f}
+	if err := applyLifecycleFixture(ctx, l, "old", nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := f.PrepareSaved(lifecycleFixture("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.startError = func(startupCtx context.Context, name string) error {
+		deadline, ok := startupCtx.Deadline()
+		if !ok {
+			t.Fatal("startup has no deadline")
+		}
+		if name == "new" {
+			if time.Until(deadline) > 5*time.Millisecond {
+				t.Fatal("candidate startup ignored its budget")
+			}
+			<-startupCtx.Done()
+			return startupCtx.Err()
+		}
+		if err := startupCtx.Err(); err != nil {
+			t.Fatalf("rollback received exhausted candidate context: %v", err)
+		}
+		return nil
+	}
+	if err := l.applyChecked(ctx, cfg, nil, 5*time.Millisecond); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("expected rollback after startup timeout, got %v", err)
+	}
+}
+
+func TestBootstrapSelectionsCommitAfterActivationMarker(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeFactory{}
+	l := &Lifecycle{Dir: t.TempDir(), Factory: f}
+	if err := applyLifecycleFixture(ctx, l, "old", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.commit = func(name string) error {
+		if _, err := os.Stat(l.path("activating")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("commit ran before marker removal: %v", err)
+		}
+		if raw, err := os.ReadFile(l.path("sing.json")); err != nil || !bytes.Equal(raw, lifecycleFixture(name)) {
+			t.Fatalf("commit ran before durable configuration: %v", err)
+		}
+		return errors.New("synthetic selection persistence failure")
+	}
+	if err := applyLifecycleFixture(ctx, l, "new", nil); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("selection persistence failure must stop recovery: %v", err)
 	}
 }

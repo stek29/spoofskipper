@@ -5,7 +5,6 @@ package manager
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"testing"
@@ -21,7 +20,7 @@ type hotTestCore struct {
 	update *hotTestUpdate
 }
 
-func (c *hotTestCore) PrepareHotUpdate(context.Context, []byte, engine.HotDelta) (engine.PreparedHotUpdate, error) {
+func (c *hotTestCore) PrepareHotUpdate(context.Context, *engine.PreparedConfig, engine.HotDelta) (engine.PreparedHotUpdate, error) {
 	return c.update, nil
 }
 
@@ -49,11 +48,11 @@ func hotFixture(t *testing.T, server string) *prepared {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(config)
+	core, err := engine.PrepareConfig(engine.BaseContext(context.Background()), config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &prepared{raw: raw, config: config, members: map[string][]string{"owned": {"node"}}, hot: engine.HotConfig{
+	return &prepared{core: core, config: config, hot: engine.HotConfig{
 		Config: config, ManagedSelectors: []string{"owned"}, SubscriptionTags: map[string]bool{"node": true},
 	}}
 }
@@ -76,19 +75,19 @@ func TestHotActivationPersistenceAndDrain(t *testing.T) {
 	u := &hotTestUpdate{}
 	core := &hotTestCore{update: u}
 	factory := &fakeFactory{}
-	l := &Lifecycle{Dir: t.TempDir(), Factory: factory, Core: core, Current: old.raw, hot: &old.hot}
-	if err := state.Write(l.path("sing.json"), old.raw); err != nil {
+	l := &Lifecycle{Dir: t.TempDir(), Factory: factory, Core: core, current: old.core.Export(), active: old.core, hot: &old.hot}
+	if err := state.Write(l.path("sing.json"), old.core.Export()); err != nil {
 		t.Fatal(err)
 	}
 	u.publish = func() (engine.RetiredLeaves, error) {
-		assertHotState(t, l, next.raw, true)
+		assertHotState(t, l, next.core.Export(), true)
 		return &drained, nil
 	}
 	if err := l.applyPrepared(ctx, next, nil); err != nil {
 		t.Fatal(err)
 	}
-	assertHotState(t, l, next.raw, false)
-	if l.Core != core || !bytes.Equal(l.Current, next.raw) || l.hot != &next.hot || u.aborts != 0 {
+	assertHotState(t, l, next.core.Export(), false)
+	if l.Core != core || !bytes.Equal(l.current, next.core.Export()) || l.hot != &next.hot || u.aborts != 0 {
 		t.Fatal("hot activation did not retain the running core and record its new generation")
 	}
 	if err := l.expireRetired(l.retireAt.Add(-time.Millisecond)); err != nil || drained != 0 {
@@ -106,19 +105,19 @@ func TestHotActivationFailedPublishRestoresOldGeneration(t *testing.T) {
 	old, next := hotFixture(t, "before.invalid"), hotFixture(t, "after.invalid")
 	u := &hotTestUpdate{}
 	core := &hotTestCore{update: u}
-	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{}, Core: core, Current: old.raw, hot: &old.hot}
-	if err := state.Write(l.path("sing.json"), old.raw); err != nil {
+	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{}, Core: core, current: old.core.Export(), active: old.core, hot: &old.hot}
+	if err := state.Write(l.path("sing.json"), old.core.Export()); err != nil {
 		t.Fatal(err)
 	}
 	failed := errors.New("synthetic publish failure")
 	u.publish = func() (engine.RetiredLeaves, error) {
-		assertHotState(t, l, next.raw, true)
+		assertHotState(t, l, next.core.Export(), true)
 		return nil, failed
 	}
 	if err := l.applyPrepared(context.Background(), next, nil); !errors.Is(err, failed) {
 		t.Fatalf("got %v", err)
 	}
-	assertHotState(t, l, old.raw, false)
+	assertHotState(t, l, old.core.Export(), false)
 	if l.Core != core || l.hot != &old.hot || u.aborts != 1 {
 		t.Fatal("failed publication did not keep the previous active generation")
 	}
@@ -128,10 +127,10 @@ func TestHotActivationMarkerFailureIsFatal(t *testing.T) {
 	old, next := hotFixture(t, "before.invalid"), hotFixture(t, "after.invalid")
 	u := &hotTestUpdate{}
 	core := &hotTestCore{update: u}
-	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{}, Core: core, Current: old.raw, hot: &old.hot}
+	l := &Lifecycle{Dir: t.TempDir(), Factory: &fakeFactory{}, Core: core, current: old.core.Export(), active: old.core, hot: &old.hot}
 	var drained hotTestRetired
 	u.publish = func() (engine.RetiredLeaves, error) {
-		assertHotState(t, l, next.raw, true)
+		assertHotState(t, l, next.core.Export(), true)
 		if err := os.Remove(l.path("activating")); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +145,7 @@ func TestHotActivationMarkerFailureIsFatal(t *testing.T) {
 	if err := l.applyPrepared(context.Background(), next, nil); !errors.Is(err, ErrRecovery) {
 		t.Fatalf("got %v, want fatal recovery error", err)
 	}
-	if u.aborts != 0 || !bytes.Equal(l.Current, old.raw) {
+	if u.aborts != 0 || !bytes.Equal(l.current, old.core.Export()) {
 		t.Fatal("post-publication failure must not abort or report success")
 	}
 	if err := l.Close(); err != nil || drained != 1 || !core.closed {

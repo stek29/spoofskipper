@@ -22,15 +22,15 @@ import (
 )
 
 type prepared struct {
-	raw        []byte
-	config     render.Config
-	candidates []policy.Candidate
-	members    map[string][]string
-	hot        engine.HotConfig
-	providers  *subs.Providers
-	snapshots  map[string]*subs.Snapshot
-	next       time.Time
-	err        error
+	startupTimeout time.Duration
+	core           *engine.PreparedConfig
+	config         render.Config
+	candidates     []policy.Candidate
+	hot            engine.HotConfig
+	providers      *subs.Providers
+	snapshots      map[string]*subs.Snapshot
+	next           time.Time
+	err            error
 }
 
 // Render builds native config from the generation and the saved provider outputs.
@@ -64,16 +64,13 @@ func prepare(ctx context.Context, generation *config.Generation, p *subs.Provide
 	if err := runtimeConfig(config); err != nil {
 		return nil, preparationError("prepare managed core", err, diagnostics)
 	}
-	candidates, members, err := candidateGraph(config, p, snapshots, cfg)
+	core, err := engine.PrepareConfig(engine.RuntimeContext(ctx, diagnostics), config)
 	if err != nil {
-		return nil, preparationError("prepare selector policy", err, diagnostics)
+		return nil, preparationError("prepare managed core", err, diagnostics)
 	}
-	raw, err := json.Marshal(config)
-	if err != nil {
-		return nil, err
-	}
+	candidates := candidateGraph(core, p, snapshots, cfg)
 	hot := engine.HotConfig{Config: config, ManagedSelectors: cfg.ManagedSelectors, SubscriptionTags: subscriptionOrigins(config, merged)}
-	return &prepared{raw: raw, config: config, candidates: candidates, members: members, hot: hot, providers: p, snapshots: snapshots}, nil
+	return &prepared{startupTimeout: seconds(cfg.RevisionTimeout), core: core, config: config, candidates: candidates, hot: hot, providers: p, snapshots: snapshots}, nil
 }
 
 // CheckConfig compiles and checks the same managed core as the service.
@@ -87,7 +84,7 @@ func CheckConfig(ctx context.Context, generation *config.Generation, p *subs.Pro
 		return err
 	}
 	factory := coreFactory{engine.RuntimeContext(engine.WithBasePath(ctx, base), diagnostics)}
-	checkErr := factory.Check(ctx, next.raw)
+	checkErr := factory.Check(ctx, next.core)
 	if err := generation.Verify(); err != nil {
 		return err
 	}
@@ -169,11 +166,7 @@ func setTunStack(config render.Config) {
 	}
 }
 
-func candidateGraph(config render.Config, p *subs.Providers, snapshots map[string]*subs.Snapshot, cfg settings.Settings) ([]policy.Candidate, map[string][]string, error) {
-	g, err := render.NewGraph(config)
-	if err != nil {
-		return nil, nil, err
-	}
+func candidateGraph(core *engine.PreparedConfig, p *subs.Providers, snapshots map[string]*subs.Snapshot, cfg settings.Settings) []policy.Candidate {
 	providers := map[string]string{}
 	if p != nil {
 		for _, spec := range p.Config.Subscriptions {
@@ -187,8 +180,10 @@ func candidateGraph(config render.Config, p *subs.Providers, snapshots map[strin
 		}
 	}
 	tags := []string{}
-	for tag := range render.ProxyTags(config) {
-		tags = append(tags, tag)
+	for tag := range core.Graph().Entries {
+		if core.Definition(tag).Key.Tag != "" {
+			tags = append(tags, tag)
+		}
 	}
 	sort.Strings(tags)
 	var candidates []policy.Candidate
@@ -204,21 +199,11 @@ func candidateGraph(config render.Config, p *subs.Providers, snapshots map[strin
 		if v, ok := cfg.ProviderWeights[provider]; ok {
 			weight = v
 		}
-		c, err := policy.NewCandidate(g.Entries[tag], provider, weight)
-		if err != nil {
-			return nil, nil, err
-		}
+		c := core.Definition(tag)
+		c.Provider, c.Weight = provider, weight
 		candidates = append(candidates, c)
 	}
-	members := map[string][]string{}
-	for tag, entry := range g.Entries {
-		if entry["type"] == "selector" {
-			for _, v := range entry["outbounds"].([]any) {
-				members[tag] = append(members[tag], v.(string))
-			}
-		}
-	}
-	return candidates, members, nil
+	return candidates
 }
 
 func seconds(n float64) time.Duration {
@@ -230,20 +215,21 @@ func seconds(n float64) time.Duration {
 
 type coreFactory struct{ ctx context.Context }
 
-func (f coreFactory) Check(ctx context.Context, raw []byte) error {
+func (f coreFactory) Check(ctx context.Context, config *engine.PreparedConfig) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	opts, err := engine.Parse(f.ctx, raw)
-	if err != nil {
-		return err
-	}
-	return engine.Check(f.ctx, opts)
+	return engine.Check(f.ctx, config.Options())
 }
-func (f coreFactory) Start(ctx context.Context, raw []byte) (Core, error) {
+
+func (f coreFactory) Start(ctx context.Context, config *engine.PreparedConfig, previous map[string]string) (Core, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	return engine.StartBootstrap(f.ctx, ctx, config, previous)
+}
+
+func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
 	// Older saved Python configurations predate the dedicated direct outbound.
 	config, err := render.Decode(raw)
 	if err != nil {
@@ -263,9 +249,5 @@ func (f coreFactory) Start(ctx context.Context, raw []byte) (Core, error) {
 		}
 	}
 	setTunStack(config)
-	raw, err = json.Marshal(config)
-	if err != nil {
-		return nil, err
-	}
-	return engine.StartConfig(f.ctx, raw)
+	return engine.PrepareConfig(f.ctx, config)
 }

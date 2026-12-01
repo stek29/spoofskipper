@@ -14,6 +14,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-vmess/vless"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/stek29/spoofskipper/engine/internal/render"
 )
 
 const testHotUUID = "00000000-0000-0000-0000-000000000001"
@@ -101,8 +102,9 @@ func testHotExchange(t *testing.T, conn net.Conn, marker byte) {
 func TestHotUpdateKeepsRoutedTCPConnections(t *testing.T) {
 	tracker := new(TrafficTracker)
 	ctx := WithTrafficTracker(RuntimeContext(t.Context(), false), tracker)
-	before, after := testHotConfig(testHotServer(t, 'a')), testHotConfig(testHotServer(t, 'b'))
-	instance, err := StartConfig(ctx, before)
+	before := preparedFixture(t, ctx, testHotConfig(testHotServer(t, 'a')))
+	after := preparedFixture(t, ctx, testHotConfig(testHotServer(t, 'b')))
+	instance, err := StartPrepared(ctx, before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,21 +153,15 @@ func TestHotUpdateKeepsRoutedTCPConnections(t *testing.T) {
 	testHotExchange(t, newConn, 'b')
 	testHotExchange(t, oldConn, 'a')
 
-	_, oldDefs, err := hotDefinitions(ctx, before, delta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, newDefs, err := hotDefinitions(ctx, after, delta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	oldKey := before.Definition("proxy").Key
+	newKey := after.Definition("proxy").Key
 	deadline := time.Now().Add(time.Second)
 	for {
 		counts := map[string]uint64{}
 		for _, sample := range tracker.Snapshot() {
 			counts[sample.Key.Digest] = sample.DownloadBytes
 		}
-		if len(counts) == 2 && counts[oldDefs["proxy"].Key.Digest] == 3 && counts[newDefs["proxy"].Key.Digest] == 1 {
+		if len(counts) == 2 && counts[oldKey.Digest] == 3 && counts[newKey.Digest] == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -183,14 +179,14 @@ func TestHotUpdateKeepsRoutedTCPConnections(t *testing.T) {
 
 func TestCanceledHotUpdateKeepsCurrentCore(t *testing.T) {
 	ctx := RuntimeContext(t.Context(), false)
-	instance, err := StartConfig(ctx, testHotConfig(3101))
+	instance, err := StartPrepared(ctx, preparedFixture(t, ctx, testHotConfig(3101)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer instance.Close()
 	request, cancel := context.WithCancel(ctx)
 	defer cancel()
-	prepared, err := instance.PrepareHotUpdate(request, testHotConfig(3102), testHotDelta())
+	prepared, err := instance.PrepareHotUpdate(request, preparedFixture(t, ctx, testHotConfig(3102)), testHotDelta())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +198,7 @@ func TestCanceledHotUpdateKeepsCurrentCore(t *testing.T) {
 	if after, _ := instance.box.Outbound().Outbound("proxy"); after != before || instance.pending != nil {
 		t.Fatal("canceled publication did not preserve the current core and clear its transaction")
 	}
-	prepared, err = instance.PrepareHotUpdate(ctx, testHotConfig(3102), testHotDelta())
+	prepared, err = instance.PrepareHotUpdate(ctx, preparedFixture(t, ctx, testHotConfig(3102)), testHotDelta())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,4 +208,17 @@ func TestCanceledHotUpdateKeepsCurrentCore(t *testing.T) {
 	if instance.pending != nil || prepared.Abort() != nil {
 		t.Fatal("shutdown did not clean up the staged transaction")
 	}
+}
+
+func preparedFixture(t *testing.T, ctx context.Context, raw []byte) *PreparedConfig {
+	t.Helper()
+	rendered, err := render.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := PrepareConfig(ctx, rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
