@@ -70,17 +70,23 @@ is not a promise that a request will start at that instant. An activated
 generation whose snapshot persistence fails remains visible as active data with
 a persistence error; the previous durable snapshots remain available on disk.
 
-Each managed selector has its own member table and decision explanation. These
-show effective provider weights and tiers, score factors and paired samples,
-eligibility, hold/challenge state, requested verification, and probe scheduling.
-The immediate selected member is separate from the resolved TCP outbound;
-tag-only `via` lines distinguish selector choices from detours. Original authored
-nesting is not recoverable after managed-selector flattening.
+Each managed selector shows its choice, decision reason and provider tiers,
+followed by concise member rows with candidate/provider, health/role and effective
+selector score. The current member appears first; other members retain their
+reported order. Native selectors remain visible alongside managed selectors.
+Candidate disclosures contain effective weights, score factors and paired samples,
+eligibility, requested verification and probe scheduling. Decision disclosures
+contain hold/challenge state and actual/unmeasured membership. The immediate
+choice shows a resolved TCP outbound only when different; tag-only `via` lines
+distinguish selector choices from detours and omit redundant resolved suffixes.
+Original authored nesting is not recoverable after managed-selector flattening.
 
-The global candidate table's base score uses the provider weight and a 48-hour
-window. It is not the selector's decision score. Selector tables apply the
-effective override and relevant score windows. Fresh 30-second verification and
-retained-history recovery scores have their own fields and labels.
+Selector scores apply the effective override and relevant score windows; fresh
+verification and retained-history recovery calculations have their own labels
+inside candidate details. The global base-score table is omitted from HTML;
+its provider-weight, 48-hour scores remain available in JSON status.
+Provider details expand to show fetch/activation times, polling and quota metadata;
+passive traffic and the shared polling/decision rules are collapsed by default.
 Settings shown on the page are
 an explicit public projection of polling, sampling and switching rules, without
 probe URLs or private configuration. Status inspection does not run selection

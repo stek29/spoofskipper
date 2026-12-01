@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,8 +31,9 @@ var statusPage = template.Must(template.New("dashboard.html").Funcs(template.Fun
 	"expiry":    dashboardExpiry,
 	"bytes":     dashboardBytes,
 	"probes":    dashboardProbes,
-	"selected":  dashboardSelected,
 	"age":       dashboardAge,
+	"members":   dashboardMembers,
+	"label":     func(value any) string { return strings.ReplaceAll(dashboardText(value), "_", " ") },
 	"inc":       func(n int) int { return n + 1 },
 	"positive": func(value any) bool {
 		n, ok := value.(json.Number)
@@ -53,6 +55,27 @@ var statusPage = template.Must(template.New("dashboard.html").Funcs(template.Fun
 		return time.Duration(ns).String()
 	},
 }).ParseFS(dashboardTemplates, "dashboard.html"))
+
+func dashboardMembers(value any) []any {
+	items, _ := value.([]any)
+	ordered := slices.Clone(items)
+	current := func(item any) bool {
+		candidate, _ := item.(map[string]any)
+		policy, _ := candidate["policy"].(map[string]any)
+		selected, _ := policy["current"].(bool)
+		return selected
+	}
+	slices.SortStableFunc(ordered, func(a, b any) int {
+		if current(a) == current(b) {
+			return 0
+		}
+		if current(a) {
+			return -1
+		}
+		return 1
+	})
+	return ordered
+}
 
 func dashboardAge(value, captured any) string {
 	stamp, _ := value.(string)
@@ -151,17 +174,6 @@ func dashboardProbes(candidate map[string]any) []dashboardProbe {
 		result = append(result, dashboardProbe{kind, last[kind], outcomes[kind]})
 	}
 	return result
-}
-
-func dashboardSelected(tag any, selectors any) bool {
-	items, _ := selectors.([]any)
-	for _, item := range items {
-		selector, _ := item.(map[string]any)
-		if tag != nil && tag == selector["selected"] {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request) {

@@ -112,7 +112,7 @@ func TestDashboardIsReadOnlyAndEscapesStatus(t *testing.T) {
 	path := socketPath(t)
 	s, err := New(path, func() any {
 		return map[string]any{"core_version": "test", "running": true,
-			"measurements": map[string]any{"candidates": []any{map[string]any{"tag": tag, "score": 12.5}}}}
+			"measurements": map[string]any{"selectors": []any{map[string]any{"tag": tag, "managed": false}}}}
 	}, func(string) error { t.Error("dashboard called control command"); return nil })
 	if err != nil {
 		t.Fatal(err)

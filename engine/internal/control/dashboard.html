@@ -11,7 +11,7 @@
   <p class="meta">Status at page load. Reload this page to update. All times are UTC.</p>
   <nav aria-label="Status sections">
     <a href="#engine">Engine</a><a href="#providers">Providers</a><a href="#selectors">Selectors</a>
-    <a href="#candidates">Candidates</a><a href="#traffic">Passive traffic</a>
+    <a href="#traffic">Passive traffic</a>
     <a href="#policy-settings">Polling / rules</a>
     <a href="/status">JSON status</a>
   </nav>
@@ -42,36 +42,36 @@
     <p class="meta">Quota and messages belong to the active snapshot and are reported by the provider. A dash means unknown; local traffic counters are separate.</p>
     <div class="wrap" tabindex="0" role="region" aria-label="Providers table">
       <table class="providers"><thead><tr>
-        <th scope="col">Provider</th><th scope="col">State</th>
-        <th scope="col">Last fetch</th><th scope="col">Active snapshot</th>
-        <th scope="col">Next attempt</th><th scope="col">Outbounds</th>
-        <th scope="col">Quota</th><th scope="col">Expiry</th>
+        <th scope="col">Provider / state</th><th scope="col">Last refresh</th>
+        <th scope="col">Quota / expiry</th><th scope="col">Details</th>
       </tr></thead><tbody>
       {{range .providers}}<tr>
         <th scope="row" class="tag">{{if .prefix}}{{.prefix}}{{else}}Unprefixed provider{{end}}
-          {{with .metadata}}{{with .profile_title}}<span class="sub">{{.}}</span>{{end}}
-          {{with .announcement}}<details class="sub announcement"><summary>Announcement</summary><p>{{.}}</p></details>{{end}}{{end}}
+          <span class="sub">{{text .state}}{{if .cached}}; cached{{end}}{{if .stale}}; stale{{end}}{{with .error}}; {{.}}{{end}}</span>
         </th>
-        <td>{{text .state}}{{if .cached}}<span class="sub">cached</span>{{end}}{{if .stale}}<span class="sub">stale</span>{{end}}
-          {{with .error}}<span class="sub">{{.}}</span>{{end}}
-        </td>
-        <td class="nowrap">{{timestamp .last_success}}<span class="sub">Attempt: {{timestamp .last_attempt}}</span></td>
-        <td class="nowrap">{{timestamp .snapshot_fetched_at}}<span class="sub">Activated: {{timestamp .last_activation}}</span></td>
-        <td class="nowrap">{{timestamp .next_attempt}}
-          {{with .effective_refresh_seconds}}<span class="sub">Effective polling: {{number . 0}} s</span>{{end}}
-          <span class="sub">Configured override: {{if .configured_refresh_seconds}}{{number .configured_refresh_seconds 0}} s{{else}}default{{end}}</span>
-          {{with .metadata}}{{if positive .profile_refresh_seconds}}<span class="sub">Advertised interval: {{number .profile_refresh_seconds 0}} s</span>{{end}}{{end}}
-        </td><td class="numeric">{{text .outbound_count}}</td>
-        <td class="quota">{{with .metadata}}
-          <div>Used: <span title="{{text .used_bytes}} bytes">{{bytes .used_bytes}}</span></div>
-          <div>Limit: <span title="{{text .total_bytes}} bytes">{{bytes .total_bytes}}</span></div>
-          <div>Remaining: <span title="{{text .remaining_bytes}} bytes">{{bytes .remaining_bytes}}</span></div>
-          {{if .quota_exceeded}}<strong>Quota exceeded</strong>{{end}}
-          <span class="sub">Upload: <span title="{{text .upload_bytes}} bytes">{{bytes .upload_bytes}}</span></span>
-          <span class="sub">Download: <span title="{{text .download_bytes}} bytes">{{bytes .download_bytes}}</span></span>
-          {{else}}-{{end}}
-        </td>
-        <td class="nowrap">{{with .metadata}}{{expiry .expire_unix}}{{else}}-{{end}}</td>
+        <td>{{timestamp .last_success}}<span class="sub">{{text .outbound_count}} outbounds</span></td>
+        <td>{{with .metadata}}{{bytes .used_bytes}} / {{bytes .total_bytes}}{{if .quota_exceeded}} <strong>Quota exceeded</strong>{{end}}
+          <span class="sub">Expires: {{expiry .expire_unix}}</span>{{else}}-{{end}}</td>
+        <td><details><summary>Details</summary><div class="detail-body">
+          {{with .metadata}}{{with .profile_title}}<p>{{.}}</p>{{end}}
+          {{with .announcement}}<div class="announcement"><h4>Announcement</h4><p>{{.}}</p></div>{{end}}{{end}}
+          <dl>
+            <dt>Last attempt</dt><dd>{{timestamp .last_attempt}}</dd>
+            <dt>Active snapshot</dt><dd>{{timestamp .snapshot_fetched_at}}<span class="sub">Activated: {{timestamp .last_activation}}</span></dd>
+            <dt>Next attempt</dt><dd>{{timestamp .next_attempt}}</dd>
+            <dt>Polling</dt><dd>Effective polling: {{number .effective_refresh_seconds 0}} s
+              <span class="sub">Configured override: {{if .configured_refresh_seconds}}{{number .configured_refresh_seconds 0}} s{{else}}default{{end}}</span>
+              {{with .metadata}}{{if positive .profile_refresh_seconds}}<span class="sub">Advertised interval: {{number .profile_refresh_seconds 0}} s</span>{{end}}{{end}}
+            </dd>
+            {{with .metadata}}<dt>Quota details</dt><dd>
+              Used: <span title="{{text .used_bytes}} bytes">{{bytes .used_bytes}}</span>;
+              limit: <span title="{{text .total_bytes}} bytes">{{bytes .total_bytes}}</span>
+              <span class="sub">Remaining: <span title="{{text .remaining_bytes}} bytes">{{bytes .remaining_bytes}}</span></span>
+              <span class="sub">Upload: <span title="{{text .upload_bytes}} bytes">{{bytes .upload_bytes}}</span>;
+              download: <span title="{{text .download_bytes}} bytes">{{bytes .download_bytes}}</span></span>
+            </dd>{{end}}
+          </dl>
+        </div></details></td>
       </tr>{{end}}
       </tbody></table>
     </div>
@@ -80,45 +80,39 @@
   {{$measurements := .measurements}}
   <section aria-labelledby="selectors">
     <h2 id="selectors">Selectors</h2>
-    {{if $measurements.selectors}}
-    <div class="wrap" tabindex="0" role="region" aria-label="Selectors table">
-      <table><thead><tr><th scope="col">Selector</th><th scope="col">Owner</th><th scope="col">Immediate choice</th><th scope="col">Resolved outbound</th><th scope="col">Reason</th></tr></thead><tbody>
-      {{range $measurements.selectors}}<tr>
-        <th scope="row" class="tag">{{text .tag}}</th>
-        <td>{{if .managed}}manager{{else}}native{{end}}</td>
-        <td class="tag">{{text .choice}}</td>
-        <td class="tag">{{text .selected}}</td><td>{{text .reason}}</td>
-      </tr>{{end}}
-      </tbody></table>
-    </div>
-    {{else}}<p class="meta">No selectors reported.</p>{{end}}
-    <p class="meta">Choices describe observed TCP selections. A missing choice or resolved outbound is unknown.</p>
-    {{range $measurements.selectors}}{{if .managed}}
+    <p class="meta">Observed TCP choices at page load. A dash means unknown.</p>
+    {{range $measurements.selectors}}
     <article class="selector-detail">
-      <h3>{{text .tag}}: {{text .choice}} <span class="sub">Resolved outbound: {{text .selected}}</span></h3>
+      <h3>{{text .tag}} <span class="owner">{{if .managed}}managed{{else}}native{{end}}</span></h3>
+      <p class="selector-choice">Immediate choice: <strong>{{text .choice}}</strong>{{if ne .selected .choice}} <span class="sub">Resolved outbound: {{text .selected}}</span>{{end}}</p>
+      <p>Decision: <strong>{{label .reason}}</strong>{{if .decision_target}}; target: {{.decision_target}}{{end}}</p>
+      {{if .managed}}
+      <p class="tiers">Provider tiers: {{range $index, $tier := .priorities}}<span class="member">Tier {{inc $index}}: {{range $tier}}<span class="tag">{{.}} </span>{{end}}</span>{{else}}All providers share eligibility.{{end}}</p>
+      <details class="selector-diagnostics"><summary>Decision details and membership</summary>
       <table class="kv"><tbody>
-        <tr><th scope="row">Decision</th><td>{{text .reason}}; target: {{if .decision_target}}{{.decision_target}}{{else}}keep current / verification{{end}}<span class="sub">Since {{timestamp .decision_at}} ({{age .decision_at $measurements.captured_at}})</span></td></tr>
+        <tr><th scope="row">Decision timing</th><td>Since {{timestamp .decision_at}} ({{age .decision_at $measurements.captured_at}}){{if not .decision_target}}<span class="sub">Target: keep current / verification</span>{{end}}</td></tr>
         <tr><th scope="row">Hold</th><td>{{number .diagnostics.hold_remaining_seconds 0}} s remaining<span class="sub">Selection observed: {{timestamp .diagnostics.selection_observed_at}} ({{age .diagnostics.selection_observed_at $measurements.captured_at}})</span></td></tr>
         <tr><th scope="row">Challenge</th><td>{{text .diagnostics.challenge_tag}}<span class="sub">Started: {{timestamp .diagnostics.challenge_since}} ({{age .diagnostics.challenge_since $measurements.captured_at}})</span></td></tr>
         <tr><th scope="row">Margin comparison</th><td>Incumbent: {{number .diagnostics.incumbent_score 2}}; needed: {{number .diagnostics.required_score 2}}<span class="sub">An unscored incumbent has no score threshold. Higher-tier return skips the margin. Qualification still requires hold and fresh verification.</span></td></tr>
-        <tr><th scope="row">Provider tiers</th><td>{{range $index, $tier := .priorities}}<div>Tier {{inc $index}}: {{range $tier}}<span class="tag">{{.}} </span>{{end}}</div>{{else}}All providers share eligibility.{{end}}</td></tr>
         <tr><th scope="row">Actual members</th><td>{{range .members}}<span class="member">{{.}}</span>{{end}}</td></tr>
         <tr><th scope="row">Unmeasured members</th><td>{{range .unmeasured}}<span class="member">{{.}}</span>{{else}}None{{end}}</td></tr>
       </tbody></table>
+      </details>
       <div class="wrap" tabindex="0" role="region" aria-label="Managed selector candidates">
-      <table class="candidates selector-candidates"><thead><tr><th scope="col">Candidate / roles</th><th scope="col">Health / eligibility</th><th scope="col">Selector ranking score</th><th scope="col">Successful scored samples</th><th scope="col">Probes / routine due</th><th scope="col">Verification / passive deferral</th></tr></thead><tbody>
-      {{range .candidates}}<tr{{if .policy.current}} class="current"{{end}}>
+      <table class="candidates selector-candidates"><thead><tr><th scope="col">Candidate / provider</th><th scope="col">Health / role</th><th scope="col">Effective score</th><th scope="col">Details</th></tr></thead><tbody>
+      {{range members .candidates}}<tr{{if .policy.current}} class="current"{{end}}>
         <th scope="row" class="tag">{{text .tag}}<span class="sub">Provider: {{text .provider}}</span>
-          {{range .via}}<span class="sub via">via {{.from}}: {{.kind}} {{.to}}{{if .resolved}} (resolved {{.resolved}}){{end}}</span>{{end}}
-          {{if .policy.current}}<strong class="sub">current</strong>{{end}}
-          {{range .active_selectors}}<span class="sub">Active in {{.}}</span>{{end}}
-          {{if .shortlisted}}<span class="sub">shortlist</span>{{end}}{{if .rotation_pool}}<span class="sub">rotation pool</span>{{end}}{{if .rotating}}<span class="sub">rotation due now</span>{{end}}
+          {{range .via}}<span class="sub via">via {{.from}}: {{.kind}} {{.to}}{{if and .resolved (ne .resolved .to)}} (resolved {{.resolved}}){{end}}</span>{{end}}
         </th>
-        <td>{{text .health}}<span class="sub">{{text .policy.eligibility}}</span><span class="sub">Tier: {{text .policy.tier}}</span>
-          <span class="sub">Healthy evidence: {{age .healthy_at $measurements.captured_at}}</span><span class="sub">Failures: {{text .failures}}; failed probe: {{text .failed_probe}}</span>
-          {{if not .path_available}}<span class="sub">Path unavailable</span>{{end}}
+        <td>{{text .health}}{{if not .path_available}}; path unavailable{{end}}
+          <span class="sub">{{if .policy.current}}<strong>current</strong>{{else}}{{label .policy.eligibility}}{{end}}{{if .shortlisted}}; shortlist{{end}}{{if .rotation_pool}}; rotation pool{{end}}{{if .rotating}}; rotation due now{{end}}</span>
         </td>
-        <td>{{with .policy}}<strong>{{if .score_details.scored}}{{number .score_details.value 2}}{{else}}unscored{{end}}</strong>
+        <td class="numeric"><strong>{{if .policy.score_details.scored}}{{number .policy.score_details.value 2}}{{else}}unscored{{end}}</strong><span class="sub">Tier: {{text .policy.tier}}</span></td>
+        <td><details class="candidate-details"><summary>Details</summary><div class="detail-body">
+          <h4>Health and roles</h4>
+          <p>Eligibility: {{label .policy.eligibility}}<span class="sub">Healthy evidence: {{age .healthy_at $measurements.captured_at}}</span><span class="sub">Failures: {{text .failures}}; failed probe: {{text .failed_probe}}</span></p>
+          {{range .active_selectors}}<span class="sub">Active in {{.}}</span>{{end}}
+          <h4>Score calculation</h4>{{with .policy}}<strong>{{if .score_details.scored}}{{number .score_details.value 2}}{{else}}unscored{{end}}</strong>
           <span class="sub">Base weight {{number .base_weight 2}}; effective {{number .score_details.weight 2}}{{if .weight_override}} (selector override){{else}} (provider/global){{end}}</span>
           <span class="sub">Window: {{number .score_details.window_seconds 0}} s</span>
           {{if .score_details.scored}}<span class="sub">Median {{number .score_details.median_mbps 1}} Mbps / {{number .score_details.median_latency_ms 1}} ms; cap {{number .score_details.cap_mbps 1}} Mbps</span>
@@ -131,22 +125,25 @@
           {{with .recovery_score_details}}<div class="comparison">Failover / bootstrap ranking (all retained history): {{if .scored}}{{number .value 2}}{{else}}unscored{{end}}
             {{if .scored}}<span class="sub">Median {{number .median_mbps 1}} Mbps / {{number .median_latency_ms 1}} ms; factors {{number .rate_factor 3}} &times; {{number .latency_factor 3}} &times; weight {{number .weight 2}}</span>{{end}}
           </div>{{end}}
-        {{end}}</td>
-        <td>{{range .policy.score_details.samples}}<div class="sample">{{number .mbps 1}} Mbps / {{number .latency_ms 1}} ms<span class="sub">{{age .at $measurements.captured_at}}; {{if .counted}}counts{{else if .in_window}}in window, not counted{{else}}outside window{{end}}</span></div>{{else}}No scored samples{{end}}</td>
-        <td>{{range probes .}}<div class="probe">{{.Kind}}: {{text .Outcome}}<span class="sub">Attempt / completion: {{age .Last $measurements.captured_at}}</span></div>{{end}}
+          {{end}}
+          <h4>Successful scored samples</h4><div>{{range .policy.score_details.samples}}<div class="sample">{{number .mbps 1}} Mbps / {{number .latency_ms 1}} ms<span class="sub">{{age .at $measurements.captured_at}}; {{if .counted}}counts{{else if .in_window}}in window, not counted{{else}}outside window{{end}}</span></div>{{else}}No scored samples{{end}}</div>
+          <h4>Probe history and schedule</h4><div>{{range probes .}}<div class="probe">{{.Kind}}: {{text .Outcome}}<span class="sub">Attempt / completion: {{age .Last $measurements.captured_at}}</span></div>{{end}}
           {{range $kind,$due := .routine_due}}<span class="sub">{{$kind}} routine due: {{age $due $measurements.captured_at}}</span>{{end}}
           {{with .running}}<strong class="sub">Running: {{.}}</strong>{{end}}{{with .confirm}}<span class="sub">Confirmation: {{.}}</span>{{end}}{{if .held}}<span class="sub">Failure held for uplink check</span>{{end}}
-        </td>
-        <td>{{range .requested}}<div>Requested {{.probe}} by {{.selector}}<span class="sub">Retry: {{age .retry_at $measurements.captured_at}}; due: {{.due}}</span></div>{{else}}No requested verification{{end}}
+        </div>
+          <h4>Verification and passive deferral</h4><div>{{range .requested}}<div>Requested {{.probe}} by {{.selector}}<span class="sub">Retry: {{age .retry_at $measurements.captured_at}}; due: {{.due}}</span></div>{{else}}No requested verification{{end}}
           <span class="sub">Passive: {{text .passive_reason}}</span><span class="sub">Deferred until: {{timestamp .throughput_deferred_until}}</span><span class="sub">Deferrals: {{text .throughput_deferrals}}</span>
-        </td>
-      </tr>{{end}}
+        </div>
+        </div></details></td>
+      </tr>{{else}}<tr><td colspan="4">No measured candidates reported.</td></tr>{{end}}
       </tbody></table></div>
+      {{end}}
     </article>
-    {{end}}{{end}}
+    {{else}}<p class="meta">No selectors reported.</p>{{end}}
   </section>
   {{with $measurements.settings}}
   <section aria-labelledby="policy-settings"><h2 id="policy-settings">Polling and decision rules</h2>
+    <details><summary>Shared settings and rules</summary>
     <table class="kv"><tbody>
       <tr><th scope="row">Inspection / gate</th><td>Inspect {{number .inspect_seconds 0}} s; active gate {{number .gate_active_seconds 0}} s; standby gate {{number .gate_standby_seconds 0}} s</td></tr>
       <tr><th scope="row">Throttle / throughput</th><td>Throttle {{number .throttle_seconds 0}} s; active throughput {{number .throughput_active_seconds 0}} s; shortlist throughput {{number .throughput_shortlist_seconds 0}} s</td></tr>
@@ -159,36 +156,11 @@
     <p class="meta">Score = weight &times; (min(median Mbps, cap) / 10)^0.6 &times; (200 / max(median latency ms, 20))^0.4. The last three successful primary throughput samples can count; fallback success can prove health but is not scored.</p>
     <p class="meta">Failed-current failover bypasses hold and margin, but needs replacement threshold evidence after failure. Bootstrap selects a healthy eligible candidate. Higher-tier return still needs hold and fresh proof. Unresolved higher-tier health can block lower tiers.</p>
     <p class="meta">Routine due times are not promised start times. Requests and confirmations, missing paths, uplink checks, worker limits and passive deferral affect scheduling.</p>
+    </details>
   </section>{{end}}
-  <section aria-labelledby="candidates">
-    <h2 id="candidates">Candidates{{with $measurements.candidates}} ({{len .}}){{end}}</h2>
-    <p class="meta">Base scores use provider/global weights and a 48-hour window. Selector decisions use their own weights and windows in the tables above.</p>
-    {{if $measurements.candidates}}
-    <div class="wrap" tabindex="0" role="region" aria-label="Candidates table">
-      <table class="candidates"><thead><tr>
-        <th scope="col">Candidate / provider</th><th scope="col">Health</th>
-        <th scope="col">Base score (48h)</th><th scope="col">Latency (ms)</th>
-        <th scope="col">Last throughput sample</th><th scope="col">Probe results / last attempt</th>
-        <th scope="col">Passive deferral</th>
-      </tr></thead><tbody>
-      {{range $measurements.candidates}}{{$current := selected .tag $measurements.selectors}}
-      <tr{{if $current}} class="current"{{end}}>
-        <th scope="row" class="tag">{{text .tag}}<span class="sub">{{text .provider}}</span>{{if $current}}<strong class="sub">selected</strong>{{end}}</th>
-        <td>{{text .health}}</td><td class="numeric">{{number .score 2}}</td>
-        <td class="numeric">{{number .latency_ms 1}}</td>
-        <td class="nowrap">{{timestamp .throughput_at}}</td>
-        <td>{{range probes .}}<div class="probe">{{.Kind}}: {{text .Outcome}} <span class="sub">{{timestamp .Last}}</span></div>{{end}}</td>
-        <td>{{text .passive_reason}}
-          {{if .throughput_deferrals}}<span class="sub">Deferrals: {{.throughput_deferrals}}</span>{{end}}
-          {{if .throughput_deferred_until}}<span class="sub nowrap">Until {{timestamp .throughput_deferred_until}}</span>{{end}}
-        </td>
-      </tr>{{end}}
-      </tbody></table>
-    </div>
-    {{else}}<p class="meta">No candidates reported.</p>{{end}}
-  </section>
   <section aria-labelledby="traffic">
     <h2 id="traffic">Passive traffic</h2>
+    <details><summary>Recent passive traffic{{with .passive_traffic}} ({{len .}} paths){{end}}</summary>
     {{if .passive_traffic}}
     <p class="meta">Recent observed traffic per outbound definition and path; these are window totals, not speed measurements.</p>
     <div class="wrap" tabindex="0" role="region" aria-label="Passive traffic table">
@@ -212,6 +184,7 @@
       </tbody></table>
     </div>
     {{else}}<p class="meta">No recent passive traffic reported.</p>{{end}}
+    </details>
   </section>
   {{else}}<p>Waiting for status.</p>{{end}}
 </main></body>

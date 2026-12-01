@@ -4,9 +4,15 @@ package control
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 const dashboardFixture = `{
@@ -15,18 +21,20 @@ const dashboardFixture = `{
   "last_update": "2026-12-01T12:05:00+03:00",
   "measurements": {
     "enabled": true, "uplink_down": false, "inflight": 0, "throughput_deferrals": 3,
-    "selectors": [{"tag": "primary", "selected": "Example A", "managed": true, "reason": "keep_current"}],
+    "selectors": [{"tag": "primary", "choice": "Example A", "selected": "Example A", "managed": true, "reason": "keep_current",
     "candidates": [
       {"tag": "Example A", "provider": "Provider one", "health": "healthy", "score": 12.345,
+	   "path_available":true, "policy":{"current":true,"tier":1,"eligibility":"eligible","score_details":{"scored":true,"value":12.345,"median_latency_ms":42.12}},
        "latency_ms": 42.12, "throughput_at": "2026-12-01T09:00:00Z",
        "last": {"gate": "2026-12-01T09:04:00Z", "throttle": "2026-12-01T09:03:00Z", "throughput": "2026-12-01T09:00:00Z"},
        "outcomes": {"gate": "passed", "throttle": "passed", "throughput": "passed"},
        "passive_reason": "recent_download", "throughput_deferrals": 1,
        "throughput_deferred_until": "2026-12-01T10:00:00Z"},
-      {"tag": "Example B", "provider": "Provider two", "health": "unknown", "last": {}, "outcomes": {}},
+      {"tag": "Example B", "provider": "Provider two", "health": "unknown", "last": {}, "outcomes": {}, "policy":{"score_details":{"scored":false}}},
       {"tag": "Example C", "provider": "Provider two", "health": "failed", "score": 0, "latency_ms": 0,
+	   "policy":{"score_details":{"scored":true,"value":0,"median_latency_ms":0}},
        "last": {"gate": "2026-12-01T09:04:00Z"}, "outcomes": {"gate": "timeout"}}
-    ]
+    ]}]
   },
   "passive_traffic": [{"key": {"Tag": "Example A", "Digest": "definition-123"},
     "path_digest": "path-456", "window": 60000000000,
@@ -49,10 +57,10 @@ func renderDashboardFixture(t *testing.T, data string) string {
 func TestDashboardTables(t *testing.T) {
 	page := renderDashboardFixture(t, dashboardFixture)
 	for _, want := range []string{
-		`<table class="kv"`, `scope="col">Resolved outbound`, `scope="col">Base score (48h)`,
-		`scope="col">Last download`, `class="current"`, `>selected</strong>`,
-		`Candidates (3)`, `Provider one`, `Provider two`, `keep_current`,
-		`12.35`, `42.1`, `>0.00</td>`, `>0.0</td>`, `>9007199254740993<`,
+		`<table class="kv"`, `Immediate choice`, `scope="col">Effective score`,
+		`scope="col">Last download`, `class="current"`, `>current</strong>`,
+		`Provider one`, `Provider two`, `keep current`,
+		`12.35`, `42.1`, `<strong>0.00</strong>`, `<strong>unscored</strong>`, `>9007199254740993<`,
 		`2026-12-01 09:05:00 UTC`, `2026-12-01 10:00:00 UTC`,
 		`recent_download`, `Deferrals: 1`, `gate: timeout`, `gate: -`,
 		`definition-123`, `path-456`, `1m0s`, `20971520`, `12 packets`,
@@ -63,6 +71,11 @@ func TestDashboardTables(t *testing.T) {
 	}
 	if strings.Contains(page, "<script") || strings.Contains(page, "<no value>") {
 		t.Fatal("dashboard contains scripts or missing template values")
+	}
+	if directory := os.Getenv("DASHBOARD_PREVIEW_DIR"); directory != "" {
+		if err := os.WriteFile(filepath.Join(directory, "regular.html"), []byte(page), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -81,8 +94,8 @@ func TestDashboardEmptyStatus(t *testing.T) {
 				if !strings.Contains(page, "Waiting for status.") {
 					t.Fatal("missing initial status message")
 				}
-			} else if !strings.Contains(page, "No candidates reported.") {
-				t.Fatal("missing empty candidates message")
+			} else if !strings.Contains(page, "No selectors reported.") {
+				t.Fatal("missing empty selectors message")
 			}
 		})
 	}
@@ -194,6 +207,131 @@ func TestDashboardDecisionStageScores(t *testing.T) {
 	for _, want := range []string{"Ranking margin qualifies: true", "Fresh verification score (30 s): 1.00", "Fresh margin qualifies: false", "Failover / bootstrap ranking (all retained history): 9.00", "Failover / bootstrap ignores margin"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing decision-stage score %q", want)
+		}
+	}
+}
+
+func dashboardVisibleText(t *testing.T, page string) string {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	var visit func(*html.Node)
+	visit = func(node *html.Node) {
+		if node.Type == html.TextNode {
+			text.WriteString(node.Data)
+			text.WriteByte(' ')
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			if node.Data == "details" && child.Data != "summary" {
+				continue
+			}
+			visit(child)
+		}
+	}
+	visit(doc)
+	return strings.Join(strings.Fields(text.String()), " ")
+}
+
+func TestDashboardDisclosureAndNativeSelectors(t *testing.T) {
+	page := renderDashboardFixture(t, `{"running":true,"measurements":{"settings":{"margin":1.15},"selectors":[
+	  {"tag":"primary","managed":true,"choice":"leaf","selected":"leaf","reason":"keep_current","priorities":[["provider"]],"candidates":[
+	    {"tag":"leaf","provider":"provider","health":"healthy","path_available":true,"routine_due":{"gate":"2026-12-01T10:00:00Z"},"via":[{"from":"leaf","kind":"detour","to":"upstream","resolved":"upstream"}],"policy":{"current":true,"score_details":{"scored":true,"value":0,"weight":2}}}]},
+	  {"tag":"native-nested","choice":"native-child","selected":"leaf"},
+	  {"tag":"native-direct","choice":"direct","selected":"direct"},
+	  {"tag":"native-unknown","choice":"unresolved"}
+	]},"passive_traffic":[{"key":{"Tag":"passive-only"},"download_bytes":42}]}`)
+	visible := dashboardVisibleText(t, page)
+	for _, want := range []string{"primary", "keep current", "Tier 1: provider", "healthy", "current", "0.00", "via leaf: detour upstream", "native-nested", "native-child", "Resolved outbound: leaf", "native-direct", "native-unknown", "Resolved outbound: -"} {
+		if !strings.Contains(visible, want) {
+			t.Errorf("missing default overview %q", want)
+		}
+	}
+	for _, hidden := range []string{"Base weight", "Rate factor", "gate routine due", "Successful scored samples", "Actual members", "passive-only", "Score = weight"} {
+		if !strings.Contains(page, hidden) || strings.Contains(visible, hidden) {
+			t.Errorf("diagnostic %q must be present only inside a disclosure", hidden)
+		}
+	}
+	for _, removed := range []string{`id="candidates"`, `aria-label="Selectors table"`, `Base score (48h)`, `(resolved upstream)`, `Resolved outbound: direct`, `<details open`} {
+		if strings.Contains(page, removed) {
+			t.Errorf("redundant or expanded content %q", removed)
+		}
+	}
+	if strings.Count(page, "Shared settings and rules") != 1 || strings.Count(page, "Immediate choice:") != 4 {
+		t.Fatal("settings or selector overview duplicated")
+	}
+}
+
+func TestDashboardMembersCurrentFirst(t *testing.T) {
+	var candidates []any
+	if err := json.Unmarshal([]byte(`[{"tag":"standby-a"},{"tag":"standby-b"},{"tag":"selected","policy":{"current":true}},{"tag":"standby-c"}]`), &candidates); err != nil {
+		t.Fatal(err)
+	}
+	original := append([]any(nil), candidates...)
+	got := dashboardMembers(candidates)
+	for i, want := range []string{"selected", "standby-a", "standby-b", "standby-c"} {
+		if got[i].(map[string]any)["tag"] != want {
+			t.Fatalf("member %d: got %v, want %s", i, got[i], want)
+		}
+	}
+	if !reflect.DeepEqual(candidates, original) {
+		t.Fatal("presentation ordering changed snapshot data")
+	}
+	if dashboardMembers(nil) != nil {
+		t.Fatal("missing candidate list should remain empty")
+	}
+}
+
+func TestDashboardLargePreview(t *testing.T) {
+	var fixture map[string]any
+	decoder := json.NewDecoder(strings.NewReader(dashboardFixture))
+	decoder.UseNumber()
+	if err := decoder.Decode(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	measurements := fixture["measurements"].(map[string]any)
+	measurements["captured_at"] = "2026-12-01T09:05:00Z"
+	templates := measurements["selectors"].([]any)[0].(map[string]any)["candidates"].([]any)
+	selectors := make([]any, 0, 6)
+	for group := range 5 {
+		candidates := make([]any, 0, 30)
+		for index := range 30 {
+			original := templates[index%len(templates)].(map[string]any)
+			candidate := make(map[string]any, len(original))
+			for key, value := range original {
+				candidate[key] = value
+			}
+			candidate["tag"] = fmt.Sprintf("Candidate %02d / region %d", index, group+1)
+			candidate["via"] = []any{map[string]any{"from": "route", "kind": "selector", "to": "leaf", "resolved": "leaf"}}
+			candidate["policy"] = map[string]any{"current": index == 29, "tier": 1, "eligibility": "eligible", "score_details": map[string]any{"scored": index%3 != 1, "value": json.Number(fmt.Sprint(group)), "weight": 1, "window_seconds": 7200}}
+			candidates = append(candidates, candidate)
+		}
+		selectors = append(selectors, map[string]any{"tag": fmt.Sprintf("Selector %d", group+1), "managed": true, "choice": candidates[29].(map[string]any)["tag"], "selected": candidates[29].(map[string]any)["tag"], "reason": "keep_current", "priorities": [][]string{{"Provider one"}, {"Provider two"}}, "candidates": candidates})
+	}
+	selectors = append(selectors, map[string]any{"tag": "native selector", "choice": "leaf", "selected": "leaf"})
+	measurements["selectors"] = selectors
+	measurements["settings"] = map[string]any{"margin": 1.15}
+	fixture["providers"] = []any{map[string]any{"prefix": "Provider one", "state": "active", "last_success": "2026-12-01T09:00:00Z", "outbound_count": 30, "metadata": map[string]any{"used_bytes": 2097152, "total_bytes": 10485760, "expire_unix": 1796112000}}}
+	data, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := renderDashboardFixture(t, string(data))
+	if strings.Count(page, `<details class="candidate-details">`) != 150 || strings.Count(page, `class="current"`) != 5 {
+		t.Fatal("large selector fixture lost rows or current markers")
+	}
+	visible := dashboardVisibleText(t, page)
+	if strings.Contains(visible, "Score calculation") || strings.Contains(visible, "Probe history") {
+		t.Fatal("large fixture exposes diagnostic content by default")
+	}
+	// An explicit path writes only this synthetic fixture for local visual review.
+	if directory := os.Getenv("DASHBOARD_PREVIEW_DIR"); directory != "" {
+		for name, content := range map[string]string{"index.html": page, "style.css": dashboardCSS} {
+			if err := os.WriteFile(filepath.Join(directory, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
