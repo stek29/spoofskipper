@@ -26,7 +26,7 @@ const usage = `usage: spoofskipper <command> [flags]
 
 commands:
   serve    manage sing-box, subscriptions, probes and selector policy
-  ctl      reload | refresh | status over the local control socket
+  ctl      reload | refresh | resync | install-source | status over the local control socket
   render   print the rendered sing-box configuration (contains secrets)
   check    render and build the configuration without starting it
   run      render and run sing-box until SIGINT/SIGTERM (unmanaged)
@@ -45,7 +45,11 @@ func main() {
 	case "serve":
 		err = cmdServe(args)
 	case "ctl":
-		err = cmdCtl(args)
+		if len(args) > 0 && (args[0] == "install-source" || args[0] == "resync") {
+			err = cmdCaptureControl(args)
+		} else {
+			err = cmdCtl(args)
+		}
 	case "render":
 		err = cmdRender(args, os.Stdout)
 	case "check":

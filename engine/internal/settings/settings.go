@@ -266,6 +266,9 @@ func (s Settings) validate(hasDashboard bool) error {
 			return errInvalid
 		}
 	}
+	if s.ShutdownTimeout < 0.001 || s.ShutdownTimeout > 3600 {
+		return errInvalid
+	}
 	if s.ProbeWorkers < 1 || s.ProbeWorkers > 4 || s.ShortlistSize < 1 || s.ShortlistSize > 1000 ||
 		s.ProbeTimeout > 15 || s.ThroughputSeconds > 4 {
 		return errInvalid

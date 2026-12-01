@@ -17,7 +17,7 @@ func Send(ctx context.Context, socketPath, command string) (json.RawMessage, err
 	switch command {
 	case "status":
 		method, status = http.MethodGet, http.StatusOK
-	case "reload", "refresh":
+	case "reload", "refresh", "resync":
 	default:
 		return nil, errors.New("unknown control command")
 	}

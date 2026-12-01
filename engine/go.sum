@@ -462,6 +462,8 @@ github.com/stek29/spoofskipper-sing-box v1.14.4-ss.2 h1:1A9q0vNr1Ymx01DcsUQ/KVz9
 github.com/stek29/spoofskipper-sing-box v1.14.4-ss.2/go.mod h1:hez15ThcG5PcR3tmuHZYDH46LTO9WGj53UzrCQ39744=
 github.com/stek29/spoofskipper-sing-box v1.14.6-ss.1 h1:/Y2BgyDqzMcXbP82Lf+rsMmw9fEhTNo8EY4X2U5zDq8=
 github.com/stek29/spoofskipper-sing-box v1.14.6-ss.1/go.mod h1:mMV2o1DaWHlK1Xpso8k48xCnvEL2Xe5BbbU99uatl/A=
+github.com/stek29/spoofskipper-sing-box v1.14.6-ss.2 h1:dVYbIQinj/wMSH9+/tY1L/6D/8XaVaQYmHaApn7Zwxw=
+github.com/stek29/spoofskipper-sing-box v1.14.6-ss.2/go.mod h1:mMV2o1DaWHlK1Xpso8k48xCnvEL2Xe5BbbU99uatl/A=
 github.com/stek29/wgcf/v2 v2.3.1-0.20260918192232-e49d1bfdd54f h1:IfqUFarpPiBXqfzjNfU2RBATn6TCYErl/eQLWT18X1o=
 github.com/stek29/wgcf/v2 v2.3.1-0.20260918192232-e49d1bfdd54f/go.mod h1:LfG8z7ivJ7c5TqidDDrH3SQSzFk7/g8Z05f5MPTXJ1Y=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

@@ -37,6 +37,7 @@ type Factory interface {
 }
 
 type Lifecycle struct {
+	capture        *captureRuntime
 	Dir            string
 	Factory        Factory
 	Core           Core
@@ -129,7 +130,19 @@ func (l *Lifecycle) applyChecked(ctx context.Context, cfg *engine.PreparedConfig
 	if l.Core != nil {
 		choices = l.Core.Selections()
 	}
-	if len(old) > 0 {
+	if l.capture != nil && l.capture.pending {
+		// A validated capture-disable can retire a failed switch. Preserve the
+		// existing recovery marker and restart only the last converged snapshot.
+		var err error
+		old, err = os.ReadFile(l.path("sing.prev.json"))
+		if err != nil {
+			return ErrRecovery
+		}
+		oldConfig, err = l.Factory.PrepareSaved(old)
+		if err != nil {
+			return ErrRecovery
+		}
+	} else if len(old) > 0 {
 		if err := state.Write(l.path("sing.prev.json"), old); err != nil {
 			return err
 		}
@@ -142,6 +155,9 @@ func (l *Lifecycle) applyChecked(ctx context.Context, cfg *engine.PreparedConfig
 		return err
 	}
 	if l.Core != nil {
+		if err := l.closeCapture(); err != nil {
+			return errors.Join(ErrRecovery, err)
+		}
 		if err := l.Core.Close(); err != nil {
 			l.Core = nil
 			return ErrRecovery
@@ -210,7 +226,27 @@ func (l *Lifecycle) start(ctx context.Context, cfg *engine.PreparedConfig, choic
 	}
 	startupCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return l.Factory.Start(startupCtx, cfg, choices)
+	if p := cfg.CapturePlan(); p != nil {
+		if l.capture == nil {
+			return nil, engine.ErrCaptureUnavailable
+		}
+		if err := l.capture.backend.BeforeCore(startupCtx, p); err != nil {
+			return nil, err
+		}
+	}
+	core, err := l.Factory.Start(startupCtx, cfg, choices)
+	if err != nil {
+		return core, err
+	}
+	if err = l.startCapture(startupCtx, cfg); err != nil {
+		cleanErr := l.closeCapture()
+		coreErr := core.Close()
+		if cleanErr != nil || coreErr != nil {
+			return nil, errors.Join(ErrRecovery, err, cleanErr, coreErr)
+		}
+		return nil, err
+	}
+	return core, nil
 }
 
 func applicableChoices(cfg *engine.PreparedConfig, managed []string, previous map[string]string) map[string]string {
@@ -225,7 +261,7 @@ func applicableChoices(cfg *engine.PreparedConfig, managed []string, previous ma
 }
 
 func (l *Lifecycle) Close() error {
-	retiredErr := l.closeRetired()
+	retiredErr := errors.Join(l.closeRetired(), l.closeCapture())
 	if l.Core == nil {
 		return retiredErr
 	}

@@ -18,7 +18,7 @@ type hotCore interface {
 }
 
 func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept func() error) error {
-	if next.core.CapturePlan() != nil {
+	if next.core.CapturePlan() != nil && l.capture == nil {
 		return engine.ErrCaptureUnavailable
 	}
 	if err := l.Factory.Check(ctx, next.core); err != nil {
@@ -27,7 +27,20 @@ func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept fu
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if l.hot != nil && l.retired == nil {
+	if l.capture != nil && l.capture.pending && next.core.CapturePlan() != nil {
+		if err := l.reconcileCapture(ctx, true); err != nil {
+			return err
+		}
+	}
+	if tags, ok := engine.CaptureSourceDelta(l.active, next.core); ok {
+		if err := l.publishSources(ctx, next.core, tags, accept, nil); err != nil {
+			return err
+		}
+		l.hot = &next.hot
+		l.startupTimeout = next.startupTimeout
+		return nil
+	}
+	if l.hot != nil && l.retired == nil && (l.capture == nil || !l.capture.pending) {
 		if core, ok := l.Core.(hotCore); ok {
 			if delta, ok := engine.ClassifyHotUpdate(*l.hot, next.hot); ok {
 				return l.applyHot(ctx, core, next, delta, accept)
