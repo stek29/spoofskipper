@@ -82,6 +82,8 @@ jobs:
           apk_tool="$OPENWRT_SDK_DIR/staging_dir/host/bin/apk"
           "$apk_tool" adbdump "$apk_file" > "$output_dir/package-metadata.txt"
           grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/package-metadata.txt"
+          "$apk_tool" adbdump "$output_dir/spoofskipper-ui-$PACKAGE_VERSION-r1.apk" > "$output_dir/ui-package-metadata.txt"
+          grep -Eq '^ *arch: noarch$' "$output_dir/ui-package-metadata.txt"
           for dependency in ca-bundle ip-full kmod-tun nftables-json; do
             grep -qE "^ *- $dependency(>|=|$)" "$output_dir/package-metadata.txt"
           done

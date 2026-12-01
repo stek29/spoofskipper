@@ -33,7 +33,7 @@ define Package/spoofskipper-ui
   CATEGORY:=Network
   TITLE:=Spoofskipper Clash dashboard
   URL:=https://github.com/Zephyruso/zashboard
-  ARCH_PACKAGES:=all
+  PKGARCH:=all
   LICENSE:=MIT
   LICENSE_FILES:=clash-ui-licenses/LICENSE clash-ui-licenses/THIRD_PARTY_NOTICES.md clash-ui-licenses/Noto-Emoji-OFL.txt clash-ui-licenses/Twemoji-Mozilla-LICENSE.md
 endef
