@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import unittest
 
-from release import check_releases
+from release import check_releases, needs_release
 
 
 def release(version, revision="abc", draft=False):
@@ -9,6 +9,15 @@ def release(version, revision="abc", draft=False):
 
 
 class ReleasePolicy(unittest.TestCase):
+    def test_auto_publish_tracks_releases_not_last_commit(self):
+        self.assertTrue(needs_release([release("18.0.0")], "19.0.0"))
+        self.assertFalse(needs_release([release("19.0.0")], "19.0.0"))
+        self.assertFalse(needs_release([release("20.0.0")], "19.0.0"))
+
+    def test_initial_and_incomplete_release_still_need_publication(self):
+        self.assertTrue(needs_release([], "18.0.0"))
+        self.assertTrue(needs_release([release("18.0.0", draft=True)], "18.0.0"))
+
     def test_numeric_version_order_and_other_products(self):
         older = release("2.0.0")
         other = {**older, "tag_name": "engine-v222"}

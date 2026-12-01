@@ -20,6 +20,22 @@ def version_tuple(version):
     return tuple(map(int, version.split(".")))
 
 
+def needs_release(releases, version):
+    if not TAG.fullmatch(f"openwrt-v{version}-r1"):
+        raise ValueError("Invalid version")
+    wanted = version_tuple(version)
+    return not any(
+        not release["draft"] and (match := TAG.fullmatch(release["tag_name"]))
+        and version_tuple(match[1]) >= wanted
+        for release in releases
+    )
+
+
+def list_releases(repo):
+    batches = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
+    return [release for batch in batches for release in batch]
+
+
 def check_releases(releases, tag, revision):
     wanted = version_tuple(TAG.fullmatch(tag)[1])
     existing = None
@@ -44,8 +60,7 @@ def publish(version, signed, pages):
         raise ValueError("Invalid version")
     assets = [f"{name}-{version}-r1.apk" for name in ("spoofskipper", "spoofskipper-ui")]
     assets += ["packages.adb", "spoofskipper.pem", "build-info.txt", "SHA256SUMS"]
-    batches = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
-    existing = check_releases((r for batch in batches for r in batch), tag, revision)
+    existing = check_releases(list_releases(repo), tag, revision)
     # GitHub ignores --target if a tag already exists. Resolve annotated tags
     # to their commit as well as handling lightweight tags.
     refs = subprocess.check_output(
@@ -87,4 +102,7 @@ def publish(version, signed, pages):
 
 
 if __name__ == "__main__":
-    publish(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--needed":
+        print(str(needs_release(list_releases(os.environ["GITHUB_REPOSITORY"]), sys.argv[2])).lower())
+    else:
+        publish(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))

@@ -29,12 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.package.outputs.version }}
-      publish: ${{ steps.package.outputs.publish }}
+      publish: ${{ steps.release.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: actions/setup-go@v7
         with:
           go-version-file: engine/go.mod
@@ -75,13 +74,6 @@ jobs:
           fi
           [[ "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-          previous_version="$(git show HEAD^:.env | sed -nE 's/^VERSION_ENGINE=([1-9][0-9]*)$/\1/p')"
-          current_version="$(sed -nE 's/^VERSION_ENGINE=([1-9][0-9]*)$/\1/p' .env)"
-          publish=false
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$current_version" != "$previous_version" ]]; then
-            publish=true
-          fi
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
           make -C engine build-openwrt OUT="$binary_dir"
           CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
             -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
@@ -108,6 +100,19 @@ jobs:
             go version -m "$binary_dir/spoofskipper"
           } > "$output_dir/build-info.txt"
           bash openwrt/feed/test.sh "$apk_tool" "$PACKAGE_VERSION" "$output_dir" "$binary_dir"
+      - name: Determine whether this version needs publication
+        id: release
+        if: github.repository == 'stek29/spoofskipper' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            publish=true
+          else
+            publish=$(python3 openwrt/feed/release.py --needed "$PACKAGE_VERSION")
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: spoofskipper-openwrt-aarch64_cortex-a53
