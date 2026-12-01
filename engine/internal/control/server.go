@@ -22,12 +22,14 @@ const (
 )
 
 type Server struct {
-	path     string
-	socket   os.FileInfo
-	listener *net.UnixListener
-	local    *http.Server
-	snapshot func() any
-	command  func(string) error
+	path        string
+	socket      os.FileInfo
+	listener    *net.UnixListener
+	local       *http.Server
+	snapshot    func() any
+	command     func(string) error
+	install     SourceInstaller
+	installSlot chan struct{}
 
 	mu            sync.Mutex
 	dashboardAddr string
@@ -36,7 +38,7 @@ type Server struct {
 }
 
 // New starts the Unix server. snapshot must return immutable data safe to expose.
-func New(socketPath string, snapshot func() any, command func(string) error) (*Server, error) {
+func New(socketPath string, snapshot func() any, command func(string) error, installers ...SourceInstaller) (*Server, error) {
 	if socketPath == "" || snapshot == nil || command == nil {
 		return nil, errors.New("control socket and callbacks are required")
 	}
@@ -67,7 +69,12 @@ func New(socketPath string, snapshot func() any, command func(string) error) (*S
 		return nil, errors.New("cannot restrict control socket permissions")
 	}
 	s := &Server{path: path, socket: socket, listener: listener, snapshot: snapshot, command: command}
+	if len(installers) > 0 {
+		s.install = installers[0]
+		s.installSlot = make(chan struct{}, 1)
+	}
 	s.local = newHTTPServer(listener.Addr().String(), s.serveLocal)
+	s.local.WriteTimeout = 90 * time.Second
 	go s.local.Serve(listener)
 	return s, nil
 }
@@ -164,7 +171,9 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 		if allowRequest(w, r, http.MethodGet) {
 			s.serveStatus(w)
 		}
-	case "/reload", "/refresh":
+	case "/capture/install":
+		s.installSource(w, r)
+	case "/reload", "/refresh", "/resync":
 		if !allowRequest(w, r, http.MethodPost) {
 			return
 		}

@@ -19,7 +19,7 @@ const bootstrapTimeout = 30 * time.Second
 // StartBootstrap verifies the configured startup paths in a disposable box
 // before constructing the serving box. The serving context outlives startup.
 func StartBootstrap(lifetime, startup context.Context, cfg *PreparedConfig, previous map[string]string) (*Instance, error) {
-	if cfg.CapturePlan() != nil {
+	if cfg.CapturePlan() != nil && lifetime.Value(captureEventsKey{}) == nil {
 		return nil, ErrCaptureUnavailable
 	}
 	ctx, cancel := context.WithCancel(startup)
@@ -76,7 +76,7 @@ func startBootstrapCore(ctx context.Context, options option.Options, cfg *Prepar
 		if cache := service.FromContext[adapter.CacheFile](boxCtx); cache != nil {
 			service.MustRegister[adapter.CacheFile](boxCtx, &bootstrapCache{CacheFile: cache, choices: choices, pending: winners})
 		}
-		return nil
+		return captureSources(boxCtx, cfg)
 	})
 	stopped := stopStart()
 	if !stopped && err == nil {

@@ -334,11 +334,13 @@ fallback. Logical rules are not interpreted as fallbacks.
 The Go engine expands `capture` to sing-box route rules. Host firewall and
 policy routing determine which traffic reaches the TUN.
 
-The opt-in [native capture planner](internal/capture/README.md) validates
-explicitly designated native rules and local source JSON against a bounded
-kernel-compatible matcher. `check` validates it and `render` emits the native
-configuration. This planner-only build rejects runtime activation of a
-`kernel_capture` profile; it does not install firewall rules.
+The opt-in [native capture backend](internal/capture/README.md) derives Linux
+nftables rules and policy routing from explicitly designated native rules and
+local source JSON. `check` validates the bounded matcher and `render` emits the
+native configuration. `serve` owns and reconciles the kernel objects, supports
+live local-source updates, and reports core/kernel convergence in `status.capture`.
+Standalone `run` does not install capture. See the backend documentation for
+required privileges, egress configuration, update semantics, and offload limits.
 
 ## Container image
 

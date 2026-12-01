@@ -19,6 +19,7 @@ import (
 	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/control"
 	"github.com/stek29/spoofskipper/engine/internal/engine"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture"
 	"github.com/stek29/spoofskipper/engine/internal/measure"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
 	"github.com/stek29/spoofskipper/engine/internal/render"
@@ -38,6 +39,7 @@ type Options struct {
 }
 
 type Status struct {
+	Capture        *CaptureStatus         `json:"capture,omitempty"`
 	Providers      []subs.ProviderStatus  `json:"providers"`
 	Running        bool                   `json:"running"`
 	Refreshing     bool                   `json:"refreshing"`
@@ -50,9 +52,11 @@ type Status struct {
 }
 
 type Service struct {
-	options  Options
-	requests chan string
-	status   atomic.Value
+	options         Options
+	requests        chan string
+	installs        chan sourceInstall
+	status          atomic.Value
+	shutdownTimeout atomic.Int64
 }
 
 func New(options Options) (*Service, error) {
@@ -79,14 +83,15 @@ func New(options Options) (*Service, error) {
 	if options.Log == nil {
 		options.Log = func(string, map[string]any) {}
 	}
-	s := &Service{options: options, requests: make(chan string, 8)}
+	s := &Service{options: options, requests: make(chan string, 8), installs: make(chan sourceInstall)}
 	s.status.Store(Status{CoreVersion: engine.Version()})
+	s.shutdownTimeout.Store(int64(seconds(settings.Defaults().ShutdownTimeout)))
 	return s, nil
 }
 
 // Request queues an operation; success means accepted, not activated.
 func (s *Service) Request(command string) error {
-	if command != "reload" && command != "refresh" {
+	if command != "reload" && command != "refresh" && command != "resync" {
 		return errors.New("unknown control command")
 	}
 	select {
@@ -98,6 +103,9 @@ func (s *Service) Request(command string) error {
 }
 
 func (s *Service) Status() any { return s.status.Load().(Status) }
+
+// ShutdownTimeout bounds process termination, not a live core replacement.
+func (s *Service) ShutdownTimeout() time.Duration { return time.Duration(s.shutdownTimeout.Load()) }
 
 type refreshJob struct {
 	cancel     context.CancelFunc
@@ -125,13 +133,13 @@ type activeRuntime struct {
 	candidates []policy.Candidate
 }
 
-func (s *Service) Run(parent context.Context) error {
+func (s *Service) Run(parent context.Context) (runErr error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if err := os.MkdirAll(s.options.StateDir, 0o700); err != nil {
 		return errors.New("cannot create manager state directory")
 	}
-	server, err := control.New(s.options.Socket, s.Status, s.Request)
+	server, err := control.New(s.options.Socket, s.Status, s.Request, s.install)
 	if err != nil {
 		return err
 	}
@@ -139,8 +147,16 @@ func (s *Service) Run(parent context.Context) error {
 	tracker := &engine.TrafficTracker{}
 	coreCtx := engine.RuntimeContext(engine.WithBasePath(ctx, s.options.ConfigDir), s.options.Diagnostics)
 	coreCtx = engine.WithTrafficTracker(coreCtx, tracker)
-	lifecycle := &Lifecycle{Dir: s.options.StateDir, Log: s.options.Log}
-	defer lifecycle.Close()
+	events := make(chan struct{}, 1)
+	coreCtx = engine.WithCaptureEvents(coreCtx, events)
+	backend := kernelcapture.New(s.options.Socket)
+	defer backend.Release()
+	if err := backend.Recover(ctx); err != nil {
+		return err
+	}
+	files := captureFiles{base: s.options.ConfigDir}
+	lifecycle := &Lifecycle{Dir: s.options.StateDir, Log: s.options.Log, capture: &captureRuntime{backend: backend}}
+	defer func() { runErr = errors.Join(runErr, lifecycle.Close()) }()
 	probes := scheduler.New(s.options.MeasurementsPath, s.options.Log)
 	defer probes.Close()
 
@@ -166,7 +182,7 @@ func (s *Service) Run(parent context.Context) error {
 	}()
 	update := func() {
 		_, stuck := render.RenderState()
-		s.status.Store(Status{Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot(), Providers: providerStatus.snapshot(time.Now())})
+		s.status.Store(Status{Capture: lifecycle.captureStatus(), Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot(), Providers: providerStatus.snapshot(time.Now())})
 	}
 	restrict := func(cfg settings.Settings) {
 		probes.Restrict(cfg)
@@ -189,6 +205,12 @@ func (s *Service) Run(parent context.Context) error {
 		}
 	}
 	request := func(command string) {
+		if command == "resync" {
+			lifecycle.capture.next = time.Time{}
+			files.next = time.Time{}
+			files.audit = time.Time{}
+			return
+		}
 		if job != nil {
 			job.superseded = true
 			job.cancel()
@@ -234,6 +256,20 @@ func (s *Service) Run(parent context.Context) error {
 			return nil
 		case command := <-s.requests:
 			request(command)
+		case <-events:
+			// Callbacks are postpublication and multiple tags can signal the same generation.
+			lifecycle.capture.next = time.Time{}
+		case req := <-s.installs:
+			err := files.refresh(req.ctx, lifecycle, req.tag, req.data)
+			if err != nil && lifecycle.active != nil && lifecycle.active.CapturePlan() != nil {
+				lifecycle.capture.status.SourceError = "source_install_failed"
+			} else if err == nil {
+				lifecycle.capture.status.SourceError = ""
+			}
+			req.done <- installResult{lifecycle.captureStatus(), err}
+			if errors.Is(err, ErrRecovery) {
+				return err
+			}
 		case event := <-progress:
 			if !job.superseded {
 				providerStatus.progress(event)
@@ -250,6 +286,7 @@ func (s *Service) Run(parent context.Context) error {
 				continue
 			}
 			job.generation = generation
+			s.shutdownTimeout.Store(int64(seconds(generation.Settings.ShutdownTimeout)))
 			restrict(generation.Settings)
 			egress := generation.Settings.Egress
 			if lifecycle.Core != nil && egress != active.settings.Egress {
@@ -411,6 +448,15 @@ func (s *Service) Run(parent context.Context) error {
 			}
 			providerStatus.finish(result, attempts, next, lastUpdate, "activation", lifecycle.Core == nil)
 		case now := <-ticker.C:
+			if err := lifecycle.reconcileCapture(ctx, false); errors.Is(err, ErrRecovery) {
+				return err
+			}
+			if err := files.poll(ctx, lifecycle, false); err != nil {
+				if errors.Is(err, ErrRecovery) {
+					return err
+				}
+				lifecycle.capture.status.SourceError = "source_refresh_failed"
+			}
 			if err := lifecycle.expireRetired(now); err != nil {
 				return err
 			}
