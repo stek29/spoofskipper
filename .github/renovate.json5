@@ -8,7 +8,8 @@
     "custom.regex",
     "docker-compose",
     "github-actions",
-    "dockerfile"
+    "dockerfile",
+    "gomod"
   ],
   "customManagers": [
     {
@@ -54,19 +55,6 @@
         "/^\\.env$/"
       ],
       "matchStrings": [
-        "REVISION_SINGBOX=(?<currentValue>\\S+)\\nVERSION_SINGBOX=\\d+"
-      ],
-      "depNameTemplate": "ghcr.io/sagernet/sing-box",
-      "datasourceTemplate": "docker",
-      "versioningTemplate": "docker",
-      "autoReplaceStringTemplate": "REVISION_SINGBOX={{{newValue}}}\nVERSION_SINGBOX=1"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.env$/"
-      ],
-      "matchStrings": [
         "REVISION_ALPINE_IMAGE=(?<apkmajor>\\d+\\.\\d+)\\.(?<apkmicro>\\d+)\\n(?<middle>[\\s\\S]*?)REVISION_UNBOUND=(?<currentValue>\\S+)\\nVERSION_UNBOUND=\\d+"
       ],
       "depNameTemplate": "unbound",
@@ -88,6 +76,22 @@
     "enabled": false
   },
   "packageRules": [
+    {
+      "matchManagers": ["gomod"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["gomod"],
+      "matchDepNames": ["github.com/stek29/spoofskipper-sing-box"],
+      "overrideDatasource": "github-tags",
+      "overridePackageName": "stek29/spoofskipper-sing-box",
+      "enabled": true,
+      "ignoreUnstable": false,
+      "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+-ss\\.\\d+$/",
+      "prBodyNotes": [
+        "After tests pass, bump `VERSION_ENGINE` in `.env` and run `python3 scripts/engine-image-tag.py --write` to refresh the published image tag."
+      ]
+    },
     {
       "matchManagers": [
         "docker-compose"

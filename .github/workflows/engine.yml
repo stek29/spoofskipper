@@ -1,0 +1,55 @@
+name: Engine
+on:
+  push:
+    paths: &paths
+      - 'engine/**'
+      - 'config/sing/*.jsonnet'
+      - 'scripts/migrate-engine-config.py'
+      - 'scripts/test_migrate_engine_config.py'
+      - '.github/workflows/engine.yml'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: make vet
+      - run: make test
+  migration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Jsonnet for migration evaluation tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jsonnet
+      - run: python3 -m unittest discover -s scripts -p 'test_migrate_engine_config.py'
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: make -C engine cross
+      - run: ls -l engine/bin
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spoofskipper-linux
+          path: engine/bin/spoofskipper-linux-*
+          retention-days: 7

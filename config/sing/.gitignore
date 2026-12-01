@@ -1,3 +1,4 @@
 /config.jsonnet
 /local-*.json
 /config.jsonnet.*
+/local-spoofskipper.jsonnet
