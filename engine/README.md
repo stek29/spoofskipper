@@ -74,6 +74,11 @@ The engine uses a small `stek29/spoofskipper-sing-box` fork for atomic outbound/
 updates, independently owned leaf resources, and synchronized URLTest choices.
 Managed selectors keep their object identity across eligible updates.
 
+The fork checks the latest stable upstream release weekly, opens a tested source
+merge PR, and publishes an immutable fork tag after review. Renovate proposes
+fork-tag updates here. After testing an update, keep `REVISION_SINGBOX` aligned
+with its upstream version and bump `VERSION_ENGINE` before image publication.
+
 Hot updates require unchanged routing, DNS, endpoints and static configuration,
 and proven subscription ownership of every replaced leaf. Unknown references,
 unsafe resolver/detour paths and updates during an earlier drain use full
