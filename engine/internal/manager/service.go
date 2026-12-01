@@ -364,6 +364,7 @@ func (s *Service) startRefresh(ctx context.Context, core Core, attempts map[stri
 	}
 	metadata := job.metadata
 	go func() {
+		defer close(job.result)
 		generation, err := config.Load(ctx, s.options.ConfigDir, s.options.Config, s.options.Diagnostics)
 		if err == nil {
 			err = generation.Verify()
