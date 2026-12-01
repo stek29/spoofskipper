@@ -5,6 +5,10 @@ on:
     paths: &paths
       - 'engine/**'
       - '.env'
+      - 'docker-compose.yml'
+      - 'docker-compose.build.yml'
+      - 'scripts/engine-image-tag.py'
+      - 'scripts/test_engine_image_tag.py'
       - '.github/workflows/engine-image.yml'
   pull_request:
     paths: *paths
@@ -29,12 +33,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/test_engine_image_tag.py
+          tag=$(python3 scripts/engine-image-tag.py)
           source .env
           go_version=$(awk '$1 == "go" {print $2; exit}' engine/go.mod)
           {
             echo "go_version=${go_version:?Missing Go version}"
             echo "base_version=${REVISION_ALPINE_IMAGE:?Missing Alpine version}"
-            echo "tag=${REVISION_SINGBOX:?Missing sing-box revision}-$REVISION_ALPINE_IMAGE-${VERSION_ENGINE:?Missing engine version}"
+            echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7

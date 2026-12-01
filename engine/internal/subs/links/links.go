@@ -35,7 +35,7 @@ func ParseLinkWithWarnings(link string) (map[string]any, int, error) {
 				return nil, 0, ErrXHTTP
 			case "http-not-a-proxy":
 				return nil, 0, ErrHTTPNotProxy
-			case "vless-encryption", "certificate-pin":
+			case "vless-encryption", "certificate-pin", "reality-pqv":
 				return nil, 0, errors.New(sharelink.PlainMessage(err.Error(), nil))
 			}
 		}

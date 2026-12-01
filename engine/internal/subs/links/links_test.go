@@ -76,6 +76,13 @@ func TestParseLinkErrors(t *testing.T) {
 	}
 }
 
+func TestParseLinkRejectsRealityPQV(t *testing.T) {
+	outbound, warnings, err := ParseLinkWithWarnings("vless://synthetic-user@h.test:443?security=reality&pbk=K&pqv=&PQV=synthetic-key")
+	if outbound != nil || warnings != 0 || err == nil || err.Error() != "REALITY ML-DSA-65 server verification (pqv) is not supported" {
+		t.Fatalf("want a constant refusal with no outbound or warnings, got warnings=%d, error=%v", warnings, err)
+	}
+}
+
 func TestBody(t *testing.T) {
 	plain := "vless://a@h\r\n  trojan://b@h  \nclash://x\n\nss://c"
 	for _, body := range []string{plain, base64.StdEncoding.EncodeToString([]byte(plain)),

@@ -2,8 +2,8 @@ package sharelink
 
 // The policy of the decoder: what a link may ask for that sing-box does not do.
 //
-// A link is refused when it would not work in sing-box or when a requested certificate
-// pin cannot be preserved. Client preferences such as a fingerprint or packet
+// A link is refused when it would not work in sing-box or when a requested server
+// identity check cannot be preserved. Client preferences such as a fingerprint or packet
 // fragmentation can be reported as warnings when the outbound can still connect.
 //
 // refusals lists every refusal by its ID with what it rests on. "lab" is the interop
@@ -13,6 +13,7 @@ var refusals = map[string]string{
 	"no-link-form":          "tor, ssh, shadowtls and snell are configured as outbounds: nothing generates links for them",
 	"security":              "a value of security other than none, tls and reality names a transport security sing-box does not have (xtls)",
 	"fingerprint-reality":   "REALITY is built on uTLS: Xray refuses a fingerprint it does not know too",
+	"reality-pqv":           "sing-box cannot preserve the requested ML-DSA-65 verification of the REALITY server",
 	"vless-encryption":      "upstream sing-box does not support VLESS encryption",
 	"certificate-pin":       "sing-box pins public keys, not whole certificates; replacing or ignoring the certificate hash would weaken the requested server identity check",
 	"xhttp":                 "upstream sing-box does not support the xhttp transport",

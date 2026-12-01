@@ -3,6 +3,7 @@
 package subs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,18 +46,12 @@ func NewProvidersFromConfig(config Config, stateDir string, refreshSeconds float
 	if log == nil {
 		log = func(string, map[string]any) {}
 	}
-	p := &Providers{Config: config, StateDir: stateDir, RefreshSeconds: refreshSeconds,
-		Fetcher: fetcher, Log: log, Snapshots: map[string]*Snapshot{}, now: time.Now}
-	for _, spec := range config.Subscriptions {
-		snapshot, err := ReadSnapshot(stateDir, spec.Prefix)
-		if err != nil {
-			return nil, err
-		}
-		if snapshot != nil {
-			p.Snapshots[spec.Prefix] = snapshot
-		}
+	snapshots, err := readSnapshots(stateDir, config.Subscriptions)
+	if err != nil {
+		return nil, err
 	}
-	return p, nil
+	return &Providers{Config: config, StateDir: stateDir, RefreshSeconds: refreshSeconds,
+		Fetcher: fetcher, Log: log, Snapshots: snapshots, now: time.Now}, nil
 }
 
 // RefreshAt is when spec is next due: its own refresh_seconds, or else the
@@ -235,8 +230,15 @@ func (p *Providers) Commit(pending map[string]*Snapshot) error {
 
 func (p *Providers) commit(ctx context.Context, pending map[string]*Snapshot) error {
 	outputs := make(map[string]Output, len(pending))
+	batch := make(map[string]*Snapshot)
 	for prefix, snapshot := range pending {
+		if !validSnapshot(prefix, snapshot) {
+			return errors.New("invalid pending subscription snapshot")
+		}
 		outputs[prefix] = snapshot.Output
+		if snapshot != p.Snapshots[prefix] {
+			batch[prefix] = snapshot
+		}
 	}
 	if _, err := Merge(p.Config.Subscriptions, outputs); err != nil {
 		return errors.New("cannot merge pending subscription snapshots")
@@ -244,14 +246,38 @@ func (p *Providers) commit(ctx context.Context, pending map[string]*Snapshot) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for prefix, snapshot := range pending {
-		if snapshot != p.Snapshots[prefix] {
-			if err := WriteSnapshot(p.StateDir, snapshot); err != nil {
-				return err
-			}
-		}
+	committed, err := publishSnapshots(ctx, p.StateDir, batch, p.verifySnapshotBaseline)
+	if !committed {
+		return err
+	}
+	if err != nil && p.Log != nil {
+		p.Log("provider_snapshot_materialization_deferred", nil)
 	}
 	p.Snapshots = pending
+	return nil
+}
+
+// Verify the baseline under the writer lock so a stale refresh cannot
+// publish against snapshots different from those used to prepare the core.
+func (p *Providers) verifySnapshotBaseline() error {
+	for _, spec := range p.Config.Subscriptions {
+		prefix := spec.Prefix
+		current, err := readFlatSnapshot(p.StateDir, prefix)
+		if err != nil {
+			return err
+		}
+		stored, err := encodeSnapshots(current)
+		if err != nil {
+			return err
+		}
+		expected, err := encodeSnapshots(p.Snapshots[prefix])
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(stored, expected) {
+			return errors.New("provider snapshots changed before commit")
+		}
+	}
 	return nil
 }
 

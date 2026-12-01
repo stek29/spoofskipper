@@ -76,8 +76,8 @@ Managed selectors keep their object identity across eligible updates.
 
 The fork checks the latest stable upstream release weekly, opens a tested source
 merge PR, and publishes an immutable fork tag after review. Renovate proposes
-fork-tag updates here. After testing an update, keep `REVISION_SINGBOX` aligned
-with its upstream version and bump `VERSION_ENGINE` before image publication.
+fork-tag updates here. After testing an update, bump `VERSION_ENGINE` and refresh
+the generated image tag before publication.
 
 Hot updates require unchanged routing, DNS, endpoints and static configuration,
 and proven subscription ownership of every replaced leaf. Unknown references,
@@ -158,6 +158,13 @@ configuration.
   stdin to a sing-box source rule-set on stdout.
 - `warpgen` writes a WARP endpoint and recovery state.
 
+Snapshot batches publish through a single journal before updating the individual
+provider files. Engine readers see one committed batch even after an interrupted
+write, including on read-only mounts; the next write finishes pending file
+updates. Back up the entire `providers` directory, including hidden files.
+External tools reading individual files should wait until
+`.snapshot-transaction.json` is absent.
+
 By default, configuration commands redact errors and suppress Jsonnet
 `std.trace`. The unmanaged run command caps core logs at `info` unless
 `-diagnostics` is set. A Jsonnet evaluation is bounded at 60 seconds.
@@ -169,7 +176,9 @@ support. Upstream sing-box lacks xHTTP and VLESS encryption, which the
 decoder refuses because the pinned core does not support them. Providers exclude
 xHTTP by default. The decoder also refuses links with certificate hashes
 (`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
-hashes. Well-formed link tags stay compatible with Python while
+hashes. REALITY links requesting `pqv` verification are also refused because
+the embedded core cannot perform that server identity check. Well-formed link
+tags stay compatible with Python while
 outbound JSON can differ. The provider log records only warning counts.
 Regexes use Go's
 `regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
@@ -240,10 +249,15 @@ implements kernel capture.
 
 The **Engine image** workflow builds and smoke-tests the container on
 branches and pull requests. It publishes `ghcr.io/stek29/spoofskipper/engine`
-for Linux amd64 and arm64 on `master` after vet and race tests pass. Its tag uses
-`${REVISION_SINGBOX}-${REVISION_ALPINE_IMAGE}-${VERSION_ENGINE}` from the
-repository's `.env`. The image contains the static Go binary and CA
-certificates. It starts `serve` by default, uses the existing `/config` and
+for Linux amd64 and arm64 on `master` after vet and race tests pass. CI checks
+that `ENGINE_IMAGE_TAG` in `.env` matches `VERSION_ENGINE` and the sing-box fork
+replacement version in `engine/go.mod`. Compose uses that checked tag, for
+example `v9-sb1.14.6-ss.1`.
+
+After testing changes to engine image inputs, bump `VERSION_ENGINE` and run
+`python3 scripts/engine-image-tag.py --write` from the repository root.
+
+The image contains the static Go binary and CA certificates. It starts `serve` by default, uses the existing `/config` and
 `/data` mount points, and provides `/reload` and `/refresh` as control socket
 clients. A TUN deployment still needs the container's existing network
 access and permissions.
