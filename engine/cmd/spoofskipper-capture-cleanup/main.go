@@ -9,10 +9,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/stek29/spoofskipper/engine/internal/kernelcapture"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
 )
 
 func main() {
@@ -45,7 +44,7 @@ func cleanup(socket string, wait time.Duration) error {
 
 	owner, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
-	path := filepath.Join(filepath.Dir(socket), "capture.lease")
+	path := recovery.LeasePath(socket)
 	poll := time.NewTicker(250 * time.Millisecond)
 	defer poll.Stop()
 	for {
@@ -70,5 +69,5 @@ func cleanup(socket string, wait time.Duration) error {
 func cleanupOrphan(socket string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return kernelcapture.Cleanup(ctx, socket)
+	return recovery.Cleanup(ctx, socket)
 }

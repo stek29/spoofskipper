@@ -62,7 +62,7 @@ jobs:
             [[ "$engine_version" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid VERSION_ENGINE' >&2; exit 1; }
             PACKAGE_VERSION="$engine_version.0.0"
           fi
-          make -C engine build OUT="$binary_dir"
+          make -C engine build-openwrt OUT="$binary_dir"
           CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
             -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
           bash openwrt/build.sh "$OPENWRT_SDK_DIR" "$PACKAGE_VERSION" \

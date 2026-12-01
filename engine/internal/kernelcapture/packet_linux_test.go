@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/capture"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
 	"golang.org/x/sys/unix"
 )
 
@@ -97,9 +98,10 @@ func TestPacketPath(t *testing.T) {
 	a := alt("192.0.2.0/25", "udp", 10000, 10005)
 	a.Destination = append(a.Destination, netip.MustParsePrefix("192.0.2.128/26"))
 	p := &capture.Plan{Interface: "testtun", Digest: "first", Host: capture.Host{IngressInterfaces: []string{"lan"}, Output: true, Mark: 256, Mask: 0xf00, BypassMark: 0x10000, Table: 7013, Priority: 1300}, Rules: []capture.Rule{{Alternatives: []capture.Alternative{{Source: []netip.Prefix{netip.MustParsePrefix("10.77.0.3/32")}}}}, {Capture: true, Alternatives: []capture.Alternative{a, alt("198.51.100.0/24", "tcp", 12345, 12345), alt("2001:db8:77::/64", "udp", 15000, 15000)}}}}
-	b := New(filepath.Join(t.TempDir(), "sock"))
+	socket := filepath.Join(t.TempDir(), "sock")
+	b := New(socket)
 	// Emit diagnostic stderr only on synthetic fixtures.
-	b.command = func(ctx context.Context, s, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, s, name string, args ...string) ([]byte, error) {
 		c := exec.CommandContext(ctx, name, args...)
 		c.Stdin = strings.NewReader(s)
 		var diag strings.Builder
@@ -204,15 +206,15 @@ else: s.connect_ex((dst,int(port)))`
 	if err := b.Sync(ctx, p); err != nil || b.slot != originalSlot || b.Packets == 0 {
 		t.Fatalf("unnecessary replacement or missing counters: %v", err)
 	}
-	if err := Cleanup(ctx, filepath.Join(filepath.Dir(b.path), "sock")); err != nil {
+	if err := recovery.Cleanup(ctx, socket); err != nil {
 		t.Fatal(err)
 	}
 	packet("lanns", "192.0.2.5", "10002", "udp", "-", 0, true)
-	old := b.command
+	old := b.owner.Command
 	changed := *p
 	changed.Digest = "second"
 	changed.Rules = []capture.Rule{{Capture: true, Alternatives: []capture.Alternative{alt("203.0.113.0/24", "udp", 17000, 17000)}}}
-	b.command = func(c context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(c context.Context, input, name string, args ...string) ([]byte, error) {
 		if strings.Contains(input, "create table") {
 			return nil, errors.New("injected generation failure")
 		}
@@ -222,18 +224,18 @@ else: s.connect_ex((dst,int(port)))`
 		t.Fatal("expected install error")
 	}
 	packet("lanns", "192.0.2.5", "10002", "udp", "-", 0, true)
-	b.command = old
+	b.owner.Command = old
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
 	}
 	packet("lanns", "192.0.2.5", "10002", "udp", "-", 0, false)
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
-	cmd("nft", "flush", "chain", "inet", b.lease.table(b.slot), "classify")
+	cmd("nft", "flush", "chain", "inet", b.owner.Lease().TableName(b.slot), "classify")
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
 	}
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
-	cmd("nft", "delete", "table", "inet", b.lease.table(b.slot))
+	cmd("nft", "delete", "table", "inet", b.owner.Lease().TableName(b.slot))
 	ip("-6 rule del pref 1300")
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
@@ -248,7 +250,7 @@ else: s.connect_ex((dst,int(port)))`
 		manyRules.Rules = append(manyRules.Rules, capture.Rule{Capture: true, Alternatives: []capture.Alternative{alt(prefix, "udp", 10000, 10005)}})
 	}
 	dropped := false
-	b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 		if !dropped && strings.HasPrefix(input, "flush chain inet") && strings.Count(input, "add rule ") > 50 {
 			dropped = true
 			return []byte(`{"nftables":[]}`), nil
@@ -258,7 +260,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err := b.Sync(ctx, &manyRules); err == nil || !dropped {
 		t.Fatal("incomplete ordered rule batch accepted")
 	}
-	b.command = old
+	b.owner.Command = old
 	if b.Active() != changed.Digest {
 		t.Fatal("lost prior active classifier")
 	}
@@ -270,7 +272,7 @@ else: s.connect_ex((dst,int(port)))`
 	if b.slot == "a" {
 		staged = "b"
 	}
-	cmd("nft", "flush", "chain", "inet", b.lease.table(staged), "classify")
+	cmd("nft", "flush", "chain", "inet", b.owner.Lease().TableName(staged), "classify")
 	if err := publish(); err == nil {
 		t.Fatal("changed staged classifier was attached")
 	}
@@ -291,7 +293,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 		data, err := old(ctx, input, name, args...)
 		if err == nil && name == "nft" && slices.Contains(args, "-f") && strings.Contains(input, "type filter hook prerouting") {
 			ip("-6 rule del pref 1300")
@@ -301,7 +303,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err := publish(); err == nil || b.Active() != "" {
 		t.Fatal("post-switch policy loss reported convergence")
 	}
-	b.command = old
+	b.owner.Command = old
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
 	}
@@ -321,16 +323,16 @@ else: s.connect_ex((dst,int(port)))`
 			slot = "b"
 		}
 		damaged := false
-		b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+		b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 			data, err := old(ctx, input, name, args...)
 			if err == nil && name == "nft" && slices.Contains(args, "-f") && strings.Contains(input, "type filter hook prerouting") {
-				cmd("nft", "flush", "chain", "inet", b.lease.table(slot), tc.damage)
+				cmd("nft", "flush", "chain", "inet", b.owner.Lease().TableName(slot), tc.damage)
 				damaged = true
 			}
 			return data, err
 		}
 		err = publish()
-		b.command = old
+		b.owner.Command = old
 		if !damaged || err == nil || b.Active() != "" {
 			t.Fatalf("post-switch damage to %s accepted: %v", tc.damage, err)
 		}
@@ -341,7 +343,7 @@ else: s.connect_ex((dst,int(port)))`
 		if err := b.Sync(ctx, tc.plan); err != nil || b.slot != slot || b.Active() != tc.plan.Digest {
 			t.Fatal("repaired generation failed audit", err)
 		}
-		if tc.damage == "classify" && strings.Count(cmd("nft", "list", "chain", "inet", b.lease.table(slot), "classify"), "comment ") != 1101 { // 1,100 matches plus bypass
+		if tc.damage == "classify" && strings.Count(cmd("nft", "list", "chain", "inet", b.owner.Lease().TableName(slot), "classify"), "comment ") != 1101 { // 1,100 matches plus bypass
 			t.Fatal("incomplete classifier after repair")
 		}
 	}
@@ -356,7 +358,7 @@ else: s.connect_ex((dst,int(port)))`
 	large.Rules = []capture.Rule{{Capture: true, Alternatives: []capture.Alternative{many}}}
 	large.Digest = "large"
 	fills := 0
-	b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "-f") && !slices.Contains(args, "-c") && strings.Contains(input, "add element") && strings.Contains(input, " s1 {") {
 			fills++
 			if fills == 2 {
@@ -371,7 +373,7 @@ else: s.connect_ex((dst,int(port)))`
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
 	packet("lanns", "192.0.2.128", "10002", "udp", "-", 0, false)
 	fills = 0
-	b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 		if slices.Contains(args, "-f") && !slices.Contains(args, "-c") && strings.Contains(input, "add element") && strings.Contains(input, " s1 {") {
 			fills++
 			if fills == 2 {
@@ -384,11 +386,11 @@ else: s.connect_ex((dst,int(port)))`
 		t.Fatal("incomplete staged set was accepted")
 	}
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
-	b.command = old
+	b.owner.Command = old
 	if err := b.Sync(ctx, &large); err != nil {
 		t.Fatal(err)
 	}
-	cmd("nft", "get", "element", "inet", b.lease.table(b.slot), "s1", "{", "198.19.0.2", "}")
+	cmd("nft", "get", "element", "inet", b.owner.Lease().TableName(b.slot), "s1", "{", "198.19.0.2", "}")
 	packet("lanns", "198.19.0.2", "10002", "udp", "-", 0, true)
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, false)
 	// A global ruleset flush removes every hook. Reconcile only the two
@@ -402,7 +404,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err := b.Sync(ctx, &large); err == nil {
 		t.Fatal("accepted dead TUN")
 	}
-	if got := cmd("nft", "list", "set", "inet", b.lease.table(b.slot), "lease"); strings.Contains(got, "elements =") {
+	if got := cmd("nft", "list", "set", "inet", b.owner.Lease().TableName(b.slot), "lease"); strings.Contains(got, "elements =") {
 		t.Fatal("dead tunnel still classifies")
 	}
 	ip("link set testtun up")
@@ -421,7 +423,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err := b.Close(ctx); err == nil {
 		t.Fatal("ambiguous cleanup claimed success")
 	}
-	if _, err := os.Stat(b.path); err != nil {
+	if _, err := os.Stat(recovery.LeasePath(socket)); err != nil {
 		t.Fatal("lost lease for retry")
 	}
 	if got := cmd("ip", "-4", "rule", "show", "pref", "1300"); strings.Count(got, "1300:") != 2 || !strings.Contains(got, "iif lo") {
@@ -431,7 +433,7 @@ else: s.connect_ex((dst,int(port)))`
 		t.Fatal(got)
 	}
 	ip("-4 rule del pref 1300 fwmark 0x100/0xf00 iif lo table 7013 protocol 242")
-	b.command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
 		if name == "ip" && slices.Contains(args, "del") {
 			return nil, nil
 		}
@@ -440,7 +442,7 @@ else: s.connect_ex((dst,int(port)))`
 	if err := b.Close(ctx); err == nil {
 		t.Fatal("unverified cleanup removed lease")
 	}
-	b.command = old
+	b.owner.Command = old
 	if err := b.Close(ctx); err != nil {
 		t.Fatal(err)
 	}

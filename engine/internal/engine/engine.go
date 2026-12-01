@@ -90,6 +90,9 @@ func WithBasePath(parent context.Context, dir string) context.Context {
 // Parse decodes the rendered configuration. Private runtimes redact option errors.
 func Parse(ctx context.Context, raw []byte) (option.Options, error) {
 	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, raw)
+	if err == nil {
+		err = requireFakeIPLists(&opts)
+	}
 	return opts, coreError(ctx, err, "invalid core configuration")
 }
 

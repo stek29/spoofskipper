@@ -35,6 +35,16 @@ A dependency on an unavailable rule set fails startup instead of bypassing DNS
 policy. Trial choices use isolated state; accepted choices are saved only after
 activation succeeds.
 
+Positive rule-set references in DNS rules targeting a FakeIP server are required
+to contain rules. The same check applies to fresh configuration, bootstrap and
+saved-state recovery. Empty required downloads or file updates retain the last
+loaded generation; without usable content startup fails. Optional rule sets can
+still be empty, and native definitions can explicitly set `require_nonempty`.
+HTTP 304 is accepted only for a validated representation requested conditionally.
+Explicit empty `rule_set` lists on query-type-only DNS rules are rejected because
+they would otherwise match every name, including inside logical rules.
+Intentional direct and zapret DNS precedence remains unchanged.
+
 The manager passes a prepared configuration in memory to validation, startup
 and hot updates. Each core receives its own typed options; it does not reread
 a temporary rendered file to start. Jsonnet still uses its normal JSON result
@@ -434,3 +444,7 @@ run `python3 scripts/test_migrate_engine_config.py` for the migration tests.
 The [OpenWrt package](../openwrt/README.md) builds an ARM64 APK with procd
 supervision, independent capture cleanup, and separate durable state and volatile
 measurements. Installation does not configure router firewall or DNS policy.
+`make build-openwrt` omits only the separate native daemon API service, retaining
+Clash API/UI, DNS, all proxy protocols and userspace WARP. `make build` retains
+the full service registry. See the package documentation for persistent FakeIP
+routing and the router-specific build profile.

@@ -199,4 +199,4 @@ require (
 
 replace github.com/ViRb3/wgcf/v2 => github.com/stek29/wgcf/v2 v2.3.1-0.20260918192232-e49d1bfdd54f
 
-replace github.com/sagernet/sing-box => github.com/stek29/spoofskipper-sing-box v1.14.6-ss.2
+replace github.com/sagernet/sing-box => github.com/stek29/spoofskipper-sing-box v1.14.6-ss.3
