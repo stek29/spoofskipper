@@ -311,6 +311,8 @@ docker compose exec sing-tun spoofskipper ctl refresh
 
 The optional static status page shows provider refreshes and reported quota,
 per-selector scores and decision rules, probe schedules, and passive traffic.
+Selector overviews stay concise; expand details for score evidence, probe
+history and shared settings.
 Provider billing totals are separate from locally observed traffic.
 For details, see [the engine README](engine/README.md#manager).
 

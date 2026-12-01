@@ -31,12 +31,26 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .announcement p { white-space: pre-line; overflow-wrap: anywhere; }
 .selector-detail { margin-top: 24px; border-top: 2px solid #8886; }
 .selector-detail h3 { font-size: 16px; overflow-wrap: anywhere; }
-.selector-candidates td { min-width: 22ch; max-width: 42ch; }
-.selector-candidates .sub { margin-top: 3px; }
+.selector-candidates { width: 100%; }
+.selector-candidates td { min-width: 12ch; }
+.selector-candidates td:last-child { width: 1%; }
+.candidate-details > summary { white-space: nowrap; }
+.selector-candidates .sub { margin-top: 1px; }
 .selector-candidates .probe { white-space: normal; }
 .selector-candidates .probe .sub { display: block; }
 .sample + .sample { margin-top: 8px; }
 .member { display: inline-block; margin-right: 1em; overflow-wrap: anywhere; }
+.owner { font-size: 12px; font-weight: normal; color: GrayText; }
+.selector-choice { margin-bottom: 4px; }
+.selector-diagnostics { margin-bottom: 12px; }
+.detail-body { width: 60ch; min-width: 24ch; max-width: 70vw; padding: 8px 0; overflow-wrap: anywhere; }
+.detail-body h4 { margin: 12px 0 4px; font-size: 13px; }
+.detail-body h4:first-child { margin-top: 0; }
+.detail-body dl { margin: 0; }
+.detail-body dt { margin-top: 8px; font-weight: bold; }
+.detail-body dd { margin-left: 0; }
+.detail-body .numeric { text-align: left; }
+summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 600px) {
   body { margin: 12px; }
   h1 { font-size: 21px; }
