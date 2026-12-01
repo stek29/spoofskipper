@@ -84,9 +84,21 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 		return err
 	}
 	cfg, err := l.Factory.PrepareSaved(raw)
+	if errors.Is(err, errSavedEgress) {
+		// Retain the prior generation on disk for an explicit restart with
+		// matching ownership, or until a replacement has started.
+		if interrupted {
+			if err := state.Remove(l.path("activating")); err != nil {
+				return ErrRecovery
+			}
+		}
+		l.current = raw
+		l.event("saved_egress_incompatible")
+		return nil
+	}
 	var core Core
 	if err == nil {
-		core, err = l.start(ctx, cfg, nil, 0)
+		core, err = l.start(ctx, cfg, nil, l.startupTimeout)
 	}
 	if err != nil {
 		if interrupted {
@@ -157,6 +169,12 @@ func (l *Lifecycle) applyChecked(ctx context.Context, cfg *engine.PreparedConfig
 	}
 	if err := state.Write(l.path("sing.json"), old); err != nil {
 		return ErrRecovery
+	}
+	if oldConfig == nil {
+		if err := state.Remove(l.path("activating")); err != nil {
+			return ErrRecovery
+		}
+		return fmt.Errorf("initial core startup failed: %w", err)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

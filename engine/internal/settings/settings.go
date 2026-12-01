@@ -31,6 +31,7 @@ const (
 )
 
 type Settings struct {
+	Egress                     EgressPolicy                  `json:"egress,omitzero"`
 	RefreshSeconds             float64                       `json:"refresh_seconds"`
 	RevisionTimeout            float64                       `json:"revision_timeout"`
 	ShutdownTimeout            float64                       `json:"shutdown_timeout"`
@@ -130,6 +131,43 @@ func (s Settings) ThroughputBytes() (skip, evidence, max int64) {
 
 var errInvalid = errors.New("invalid manager settings")
 
+var errInvalidEgress = errors.New("invalid runtime.egress policy")
+
+// EgressPolicy is comparable so the manager can reject ownership changes
+// while the current core is running. Its zero value selects legacy egress.
+type EgressPolicy struct {
+	Mode       string         `json:"mode"`
+	BypassMark uint32         `json:"bypass_mark,omitempty"`
+	DNSServer  netip.AddrPort `json:"dns_server"`
+}
+
+func (p EgressPolicy) SystemRouting() bool { return p.Mode == "system" }
+
+func (p *EgressPolicy) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Mode       string  `json:"mode"`
+		BypassMark *uint32 `json:"bypass_mark"`
+		DNSServer  string  `json:"dns_server"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&raw); err != nil || raw.Mode != "system" || (raw.BypassMark != nil && *raw.BypassMark == 0) {
+		return errInvalidEgress
+	}
+	endpoint, err := netip.ParseAddrPort(raw.DNSServer)
+	ip := endpoint.Addr().Unmap()
+	if err != nil || endpoint.Port() == 0 || ip.Zone() != "" || ip.IsUnspecified() ||
+		ip.IsMulticast() || ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) ||
+		(ip.Is6() && ip.IsLinkLocalUnicast()) {
+		return errInvalidEgress
+	}
+	*p = EgressPolicy{Mode: raw.Mode, DNSServer: netip.AddrPortFrom(ip, endpoint.Port())}
+	if raw.BypassMark != nil {
+		p.BypassMark = *raw.BypassMark
+	}
+	return nil
+}
+
 // ParseConfig validates the flattened settings from the v1 envelope. The
 // loader validates the CA separately using the captured bytes.
 func ParseConfig(values map[string]json.RawMessage) (Settings, error) {
@@ -156,6 +194,9 @@ func parse(values map[string]json.RawMessage) (Settings, error) {
 			continue
 		}
 		if containsNull(raw) || json.Unmarshal(raw, fields.Field(i).Addr().Interface()) != nil {
+			if name == "egress" {
+				return Settings{}, errInvalidEgress
+			}
 			return Settings{}, errInvalid
 		}
 	}

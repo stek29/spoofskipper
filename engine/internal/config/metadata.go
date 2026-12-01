@@ -35,7 +35,7 @@ func (g *Generation) parseSections(sections map[string]any) error {
 		return err
 	}
 	runtime, err := metadataSection(sections, "runtime", "revision_timeout", "shutdown_timeout",
-		"bootstrap_backoff_seconds", "bootstrap_backoff_max_seconds", "dashboard_listen")
+		"bootstrap_backoff_seconds", "bootstrap_backoff_max_seconds", "dashboard_listen", "egress")
 	if err != nil {
 		return err
 	}

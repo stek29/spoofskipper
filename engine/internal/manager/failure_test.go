@@ -23,7 +23,7 @@ func TestFailedCoreFactoryStartReturnsNilCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := coreFactory{ctx}
+	f := coreFactory{ctx: ctx}
 	if err := f.Check(ctx, prepared); err != nil {
 		t.Fatalf("fixture failed check: %v", err)
 	}
