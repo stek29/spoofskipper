@@ -6,13 +6,13 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
-	"github.com/stek29/spoofskipper/engine/internal/render"
 )
 
 type PreparedHotUpdate interface {
@@ -35,7 +35,7 @@ type preparedHotUpdate struct {
 
 // PrepareHotUpdate starts replacement leaves and binds their traffic identities
 // before publishing. The caller must publish or abort the returned update.
-func (i *Instance) PrepareHotUpdate(ctx context.Context, raw []byte, delta HotDelta) (PreparedHotUpdate, error) {
+func (i *Instance) PrepareHotUpdate(ctx context.Context, cfg *PreparedConfig, delta HotDelta) (PreparedHotUpdate, error) {
 	i.access.Lock()
 	defer i.access.Unlock()
 	if err := i.ctx.Err(); err != nil {
@@ -47,7 +47,7 @@ func (i *Instance) PrepareHotUpdate(ctx context.Context, raw []byte, delta HotDe
 	if i.pending != nil {
 		return nil, errors.New("an outbound update is already prepared")
 	}
-	update, definitions, err := hotDefinitions(i.ctx, raw, delta)
+	update, definitions, err := cfg.hotDefinitions(delta)
 	if err != nil {
 		return nil, err
 	}
@@ -82,23 +82,7 @@ func (i *Instance) PrepareHotUpdate(ctx context.Context, raw []byte, delta HotDe
 	return pending, nil
 }
 
-func hotDefinitions(ctx context.Context, raw []byte, delta HotDelta) (box.OutboundDelta, map[string]policy.Candidate, error) {
-	opts, err := Parse(ctx, raw)
-	if err != nil {
-		return box.OutboundDelta{}, nil, err
-	}
-	config, err := render.Decode(raw)
-	if err != nil {
-		return box.OutboundDelta{}, nil, coreError(ctx, err, "invalid rendered core configuration")
-	}
-	graph, err := render.NewGraph(config)
-	if err != nil {
-		return box.OutboundDelta{}, nil, coreError(ctx, err, "invalid rendered outbound definitions")
-	}
-	typed := make(map[string]option.Outbound, len(opts.Outbounds))
-	for _, outbound := range opts.Outbounds {
-		typed[outbound.Tag] = outbound
-	}
+func (cfg *PreparedConfig) hotDefinitions(delta HotDelta) (box.OutboundDelta, map[string]policy.Candidate, error) {
 	update := box.OutboundDelta{
 		Remove: slices.Clone(delta.Remove), Order: slices.Clone(delta.Order), Members: maps.Clone(delta.Members),
 	}
@@ -107,14 +91,12 @@ func hotDefinitions(ctx context.Context, raw []byte, delta HotDelta) (box.Outbou
 	}
 	definitions := make(map[string]policy.Candidate, len(delta.Put))
 	for _, tag := range delta.Put {
-		outbound, found := typed[tag]
-		if !found {
+		index, found := cfg.outbounds[tag]
+		definition, leaf := cfg.definitions[tag]
+		if !found || !leaf {
 			return box.OutboundDelta{}, nil, errors.New("outbound update requires a rendered leaf definition")
 		}
-		definition, err := trafficDefinition(graph.Entries[tag])
-		if err != nil {
-			return box.OutboundDelta{}, nil, err
-		}
+		outbound := cloneOptionValue(reflect.ValueOf(cfg.options.Outbounds[index])).Interface().(option.Outbound)
 		update.Put = append(update.Put, outbound)
 		definitions[tag] = definition
 	}

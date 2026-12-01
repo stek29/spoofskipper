@@ -142,6 +142,10 @@ func Start(parent context.Context, options option.Options) (*Instance, error) {
 }
 
 func start(parent context.Context, options option.Options, definitions []policy.Candidate, enableUpdates bool) (*Instance, error) {
+	return startConfigured(parent, options, definitions, enableUpdates, nil)
+}
+
+func startConfigured(parent context.Context, options option.Options, definitions []policy.Candidate, enableUpdates bool, configure func(context.Context) error) (*Instance, error) {
 	ctx, cancel := context.WithCancel(service.ExtendContext(parent))
 	instance, err := newBox(ctx, options, enableUpdates)
 	if err != nil {
@@ -154,6 +158,9 @@ func start(parent context.Context, options option.Options, definitions []policy.
 	}
 	traffic := tracker.install(instance, definitions)
 	err = parent.Err()
+	if err == nil && configure != nil {
+		err = configure(ctx)
+	}
 	if err == nil {
 		err = instance.Start()
 	}

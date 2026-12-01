@@ -3,7 +3,6 @@
 package manager
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -15,11 +14,11 @@ import (
 const hotDrainTimeout = 30 * time.Second
 
 type hotCore interface {
-	PrepareHotUpdate(context.Context, []byte, engine.HotDelta) (engine.PreparedHotUpdate, error)
+	PrepareHotUpdate(context.Context, *engine.PreparedConfig, engine.HotDelta) (engine.PreparedHotUpdate, error)
 }
 
 func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept func() error) error {
-	if err := l.Factory.Check(ctx, next.raw); err != nil {
+	if err := l.Factory.Check(ctx, next.core); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -37,7 +36,7 @@ func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept fu
 			return err
 		}
 	}
-	if err := l.applyChecked(ctx, next.raw, next.hot.ManagedSelectors, next.members); err != nil {
+	if err := l.applyChecked(ctx, next.core, next.hot.ManagedSelectors, next.startupTimeout); err != nil {
 		return err
 	}
 	l.hot = &next.hot
@@ -45,7 +44,7 @@ func (l *Lifecycle) applyPrepared(ctx context.Context, next *prepared, accept fu
 }
 
 func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, delta engine.HotDelta, accept func() error) error {
-	update, err := core.PrepareHotUpdate(ctx, next.raw, delta)
+	update, err := core.PrepareHotUpdate(ctx, next.core, delta)
 	if err != nil {
 		return err
 	}
@@ -53,7 +52,7 @@ func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, 
 		cleanupErr := update.Abort()
 		if restore {
 			// Write may have renamed the file before reporting a sync failure.
-			if err := state.Write(l.path("sing.json"), l.Current); err != nil {
+			if err := state.Write(l.path("sing.json"), l.current); err != nil {
 				return ErrRecovery
 			}
 			if err := state.Remove(l.path("activating")); err != nil {
@@ -70,13 +69,14 @@ func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, 
 			return abort(err, false)
 		}
 	}
-	if err := state.Write(l.path("sing.prev.json"), l.Current); err != nil {
+	if err := state.Write(l.path("sing.prev.json"), l.current); err != nil {
 		return abort(err, false)
 	}
 	if err := state.Write(l.path("activating"), []byte("activating\n")); err != nil {
 		return abort(err, true)
 	}
-	if err := state.Write(l.path("sing.json"), next.raw); err != nil {
+	raw := next.core.Export()
+	if err := state.Write(l.path("sing.json"), raw); err != nil {
 		return abort(err, true)
 	}
 	if err := ctx.Err(); err != nil {
@@ -93,7 +93,7 @@ func (l *Lifecycle) applyHot(ctx context.Context, core hotCore, next *prepared, 
 	if err := state.Remove(l.path("activating")); err != nil {
 		return ErrRecovery
 	}
-	l.Current = bytes.Clone(next.raw)
+	l.current, l.active, l.startupTimeout = raw, next.core, next.startupTimeout
 	l.hot = &next.hot
 	l.event("activation_hot_succeeded")
 	return nil

@@ -18,6 +18,29 @@ fails. The activation marker supports recovery on restart.
 The manager runs policy and scheduled probes through in-process outbound
 dialers and stores measurement state under `/data`.
 
+Cold startup prepares the outbound graph before downloading missing rule sets
+and Clash UI assets. A temporary core starts the configured outbounds and their
+DNS dependencies without client listeners or TUN. It tests the configured
+download paths and transfers working selector choices into the serving core
+before resource loading. It does not introduce a direct fallback or bypass an
+explicitly configured download detour. Failed startup remains unready and uses
+the manager's retry backoff.
+
+Startup is bounded by `runtime.revision_timeout` (30 seconds by default);
+rollback gets its own budget. Bootstrap uses short HTTP connectivity checks,
+not throughput measurements. Valid cached rule sets and `initial_path` assets
+can start offline. DNS rules needed for dialing must be available locally or
+cached, or the dialer must use an explicit resolver independent of those rules.
+A dependency on an unavailable rule set fails startup instead of bypassing DNS
+policy. Trial choices use isolated state; accepted choices are saved only after
+activation succeeds.
+
+The manager passes a prepared configuration in memory to validation, startup
+and hot updates. Each core receives its own typed options; it does not reread
+a temporary rendered file to start. Jsonnet still uses its normal JSON result
+boundary. `/data/sing.json`, `sing.prev.json` and the activation marker remain
+durable restart and rollback records and can contain credentials.
+
 The Unix control socket defaults to `/data/manager.sock`, or
 `manager.sock` under the configured state directory. Commands are queued
 and their results appear in status and logs.
