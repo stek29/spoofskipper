@@ -428,3 +428,9 @@ The Go tests cover rendering the shipped Jsonnet template from synthetic
 saved provider snapshots and parsing a subscription body from stdin. These
 tests run offline with no private configuration. From the repository root,
 run `python3 scripts/test_migrate_engine_config.py` for the migration tests.
+
+## Native OpenWrt package
+
+The [OpenWrt package](../openwrt/README.md) builds an ARM64 APK with procd
+supervision, independent capture cleanup, and separate durable state and volatile
+measurements. Installation does not configure router firewall or DNS policy.

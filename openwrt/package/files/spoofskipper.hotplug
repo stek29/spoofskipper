@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+case "$ACTION" in
+	ifup|ifupdate|ifdown)
+		/etc/init.d/spoofskipper resync
+		;;
+esac

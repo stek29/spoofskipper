@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,10 +44,11 @@ type CheckpointState struct {
 }
 
 type Store struct {
-	path     string
-	nextSave time.Time
-	pending  map[Key]restorable
-	rotation map[string]time.Time
+	path      string
+	nextSave  time.Time
+	lastSaved *[sha256.Size]byte
+	pending   map[Key]restorable
+	rotation  map[string]time.Time
 }
 
 type restorable struct {
@@ -55,10 +57,22 @@ type restorable struct {
 }
 
 type stateFile struct {
-	Version  int                 `json:"version"`
-	SavedAt  *float64            `json:"saved_at"`
+	Version int      `json:"version"`
+	SavedAt *float64 `json:"saved_at"`
+	checkpointData
+}
+
+type checkpointData struct {
 	Samples  []stateEntry        `json:"samples"`
 	Rotation map[string]*float64 `json:"rotation"`
+}
+
+func (data checkpointData) fingerprint() ([sha256.Size]byte, error) {
+	encoded, err := json.Marshal(data)
+	if err != nil || len(encoded) > maxStateSize {
+		return [sha256.Size]byte{}, errStateWrite
+	}
+	return sha256.Sum256(encoded), nil
 }
 
 type stateEntry struct {
@@ -113,6 +127,9 @@ func OpenStore(path string, now time.Time) (*Store, error) {
 	}
 	if unixSeconds(now)-*saved.SavedAt > maxStateAge.Seconds() {
 		return s, nil
+	}
+	if fingerprint, err := saved.checkpointData.fingerprint(); err == nil {
+		s.lastSaved = &fingerprint
 	}
 	for _, entry := range saved.Samples {
 		key := Key{entry.Tag, entry.Digest}
@@ -188,10 +205,23 @@ func (s *Store) Checkpoint(now time.Time, state CheckpointState, force bool) err
 			rotated[provider] = timestamp(at)
 		}
 	}
-	data, err := json.Marshal(stateFile{1, timestamp(now), entries, rotated})
+	payload := checkpointData{Samples: entries, Rotation: rotated}
+	fingerprint, err := payload.fingerprint()
+	if err != nil {
+		s.lastSaved = nil
+		return errStateWrite
+	}
+	if !force && s.lastSaved != nil && *s.lastSaved == fingerprint {
+		return nil
+	}
+	// A failed write must remain eligible for the next checkpoint, even if a
+	// forced checkpoint attempted to save the same payload.
+	s.lastSaved = nil
+	data, err := json.Marshal(stateFile{Version: 1, SavedAt: timestamp(now), checkpointData: payload})
 	if err != nil || len(data) > maxStateSize || writeState(s.path, data) != nil {
 		return errStateWrite
 	}
+	s.lastSaved = &fingerprint
 	return nil
 }
 

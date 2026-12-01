@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# UCI firewall script include. Requests work without holding up fw4 on failure.
+/etc/init.d/spoofskipper resync || logger -t spoofskipper 'capture resync request failed'
