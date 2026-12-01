@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,13 +30,6 @@ var (
 	ErrBodyTooLarge  = errors.New("subscription body too large")
 	ErrFetchDeadline = errors.New("subscription fetch deadline")
 )
-
-// Metadata is what a fetch learns besides the body.
-type Metadata struct {
-	// ProfileRefreshSeconds is the provider's profile-update-interval (given
-	// in hours), or 0 when absent or invalid.
-	ProfileRefreshSeconds float64
-}
 
 // Fetcher downloads subscription bodies. Client decides the egress: the
 // manager passes one that dials through the core's direct outbound.
@@ -122,12 +114,7 @@ func (f Fetcher) Fetch(ctx context.Context, url string, headers map[string]strin
 	if len(body) > MaxBodyBytes {
 		return "", Metadata{}, ErrBodyTooLarge
 	}
-	var metadata Metadata
-	if hours := strings.TrimSpace(response.Header.Get("profile-update-interval")); digits.MatchString(hours) {
-		if value, err := strconv.ParseFloat(hours, 64); err == nil && value > 0 && value*3600 <= maxFloat {
-			metadata.ProfileRefreshSeconds = value * 3600
-		}
-	}
+	metadata := parseMetadata(response.Header, url, headers)
 	return DecodeFetched(body), metadata, nil
 }
 

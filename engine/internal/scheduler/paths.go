@@ -21,6 +21,7 @@ func compareKeys(a, b policy.Key) int {
 
 func (s *Scheduler) inspect() {
 	selections := s.core.Selections()
+	s.inspectedAt = time.Now()
 	if s.selections != nil && maps.Equal(selections, s.selections) {
 		return
 	}

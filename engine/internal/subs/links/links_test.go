@@ -5,6 +5,7 @@ package links
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -44,6 +45,12 @@ func TestParseLink(t *testing.T) {
 		/**/ `{"type":"hysteria2","tag":"","server":"h.test","server_port":443,"password":"pw","tls":{"enabled":true,"server_name":"s.test","insecure":true}}`,
 	} {
 		got, err := ParseLink(link)
+		if !quicIncluded && (strings.HasPrefix(link, "hy2://") || strings.HasPrefix(link, "hysteria2://")) {
+			if !errors.Is(err, ErrUnsupportedOutbound) {
+				t.Errorf("uncompiled protocol: want ErrUnsupportedOutbound, got %v", err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("%.20s: %v", link, err)
 			continue

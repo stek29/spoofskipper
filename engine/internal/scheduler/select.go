@@ -29,6 +29,7 @@ func (s *Scheduler) applyPolicy(now time.Time) map[policy.Key]measure.Kind {
 			s.policies[selector] = p
 		}
 		decision := p.Decide(selector, current, s.candidates, s.samples, now, s.cfg, members)
+		s.recordDecision(selector, decision, now)
 		if decision.Reason != s.reasons[selector] {
 			s.reasons[selector] = decision.Reason
 			s.log("selector_decision", map[string]any{"selector": selector, "reason": decision.Reason})

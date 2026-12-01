@@ -10,8 +10,9 @@
   <h1>spoofskipper status</h1>
   <p class="meta">Status at page load. Reload this page to update. All times are UTC.</p>
   <nav aria-label="Status sections">
-    <a href="#engine">Engine</a><a href="#selectors">Selectors</a>
+    <a href="#engine">Engine</a><a href="#providers">Providers</a><a href="#selectors">Selectors</a>
     <a href="#candidates">Candidates</a><a href="#traffic">Passive traffic</a>
+    <a href="#policy-settings">Polling / rules</a>
     <a href="/status">JSON status</a>
   </nav>
   {{if .}}
@@ -25,35 +26,148 @@
       <tr><th scope="row">Last event</th><td>{{text .last_event}}</td></tr>
       <tr><th scope="row">Last update</th><td>{{timestamp .last_update}}</td></tr>
       {{with .measurements}}
+      <tr><th scope="row">Snapshot captured</th><td>{{timestamp .captured_at}}</td></tr>
+      <tr><th scope="row">Choices inspected</th><td>{{timestamp .inspected_at}} ({{age .inspected_at .captured_at}}){{if not .enabled}}<span class="sub">Probes disabled; retained observations are not live.</span>{{end}}</td></tr>
       <tr><th scope="row">Probes enabled</th><td>{{text .enabled}}</td></tr>
       <tr><th scope="row">Uplink down</th><td>{{text .uplink_down}}</td></tr>
       <tr><th scope="row">Probes in flight</th><td>{{text .inflight}}</td></tr>
       <tr><th scope="row">Throughput deferrals</th><td>{{text .throughput_deferrals}}</td></tr>
+      {{with .uplink}}<tr><th scope="row">Uplink check</th><td>{{if not .enabled}}disabled{{else if .checking}}checking{{else if .checked_at}}{{if $.measurements.uplink_down}}down{{else}}up{{end}}{{else}}unchecked{{end}}<span class="sub">Checked: {{timestamp .checked_at}}; held failures: {{text .held_failures}}</span></td></tr>{{end}}
       {{end}}
     </tbody></table>
+  </section>
+  <section aria-labelledby="providers">
+    <h2 id="providers">Providers{{with .providers}} ({{len .}}){{end}}</h2>
+    {{if .providers}}
+    <p class="meta">Quota and messages belong to the active snapshot and are reported by the provider. A dash means unknown; local traffic counters are separate.</p>
+    <div class="wrap" tabindex="0" role="region" aria-label="Providers table">
+      <table class="providers"><thead><tr>
+        <th scope="col">Provider</th><th scope="col">State</th>
+        <th scope="col">Last fetch</th><th scope="col">Active snapshot</th>
+        <th scope="col">Next attempt</th><th scope="col">Outbounds</th>
+        <th scope="col">Quota</th><th scope="col">Expiry</th>
+      </tr></thead><tbody>
+      {{range .providers}}<tr>
+        <th scope="row" class="tag">{{if .prefix}}{{.prefix}}{{else}}Unprefixed provider{{end}}
+          {{with .metadata}}{{with .profile_title}}<span class="sub">{{.}}</span>{{end}}
+          {{with .announcement}}<details class="sub announcement"><summary>Announcement</summary><p>{{.}}</p></details>{{end}}{{end}}
+        </th>
+        <td>{{text .state}}{{if .cached}}<span class="sub">cached</span>{{end}}{{if .stale}}<span class="sub">stale</span>{{end}}
+          {{with .error}}<span class="sub">{{.}}</span>{{end}}
+        </td>
+        <td class="nowrap">{{timestamp .last_success}}<span class="sub">Attempt: {{timestamp .last_attempt}}</span></td>
+        <td class="nowrap">{{timestamp .snapshot_fetched_at}}<span class="sub">Activated: {{timestamp .last_activation}}</span></td>
+        <td class="nowrap">{{timestamp .next_attempt}}
+          {{with .effective_refresh_seconds}}<span class="sub">Effective polling: {{number . 0}} s</span>{{end}}
+          <span class="sub">Configured override: {{if .configured_refresh_seconds}}{{number .configured_refresh_seconds 0}} s{{else}}default{{end}}</span>
+          {{with .metadata}}{{if positive .profile_refresh_seconds}}<span class="sub">Advertised interval: {{number .profile_refresh_seconds 0}} s</span>{{end}}{{end}}
+        </td><td class="numeric">{{text .outbound_count}}</td>
+        <td class="quota">{{with .metadata}}
+          <div>Used: <span title="{{text .used_bytes}} bytes">{{bytes .used_bytes}}</span></div>
+          <div>Limit: <span title="{{text .total_bytes}} bytes">{{bytes .total_bytes}}</span></div>
+          <div>Remaining: <span title="{{text .remaining_bytes}} bytes">{{bytes .remaining_bytes}}</span></div>
+          {{if .quota_exceeded}}<strong>Quota exceeded</strong>{{end}}
+          <span class="sub">Upload: <span title="{{text .upload_bytes}} bytes">{{bytes .upload_bytes}}</span></span>
+          <span class="sub">Download: <span title="{{text .download_bytes}} bytes">{{bytes .download_bytes}}</span></span>
+          {{else}}-{{end}}
+        </td>
+        <td class="nowrap">{{with .metadata}}{{expiry .expire_unix}}{{else}}-{{end}}</td>
+      </tr>{{end}}
+      </tbody></table>
+    </div>
+    {{else}}<p class="meta">No providers reported.</p>{{end}}
   </section>
   {{$measurements := .measurements}}
   <section aria-labelledby="selectors">
     <h2 id="selectors">Selectors</h2>
     {{if $measurements.selectors}}
     <div class="wrap" tabindex="0" role="region" aria-label="Selectors table">
-      <table><thead><tr><th scope="col">Selector</th><th scope="col">Owner</th><th scope="col">Selected outbound</th><th scope="col">Reason</th></tr></thead><tbody>
+      <table><thead><tr><th scope="col">Selector</th><th scope="col">Owner</th><th scope="col">Immediate choice</th><th scope="col">Resolved outbound</th><th scope="col">Reason</th></tr></thead><tbody>
       {{range $measurements.selectors}}<tr>
         <th scope="row" class="tag">{{text .tag}}</th>
         <td>{{if .managed}}manager{{else}}native{{end}}</td>
+        <td class="tag">{{text .choice}}</td>
         <td class="tag">{{text .selected}}</td><td>{{text .reason}}</td>
       </tr>{{end}}
       </tbody></table>
     </div>
     {{else}}<p class="meta">No selectors reported.</p>{{end}}
+    <p class="meta">Choices describe observed TCP selections. A missing choice or resolved outbound is unknown.</p>
+    {{range $measurements.selectors}}{{if .managed}}
+    <article class="selector-detail">
+      <h3>{{text .tag}}: {{text .choice}} <span class="sub">Resolved outbound: {{text .selected}}</span></h3>
+      <table class="kv"><tbody>
+        <tr><th scope="row">Decision</th><td>{{text .reason}}; target: {{if .decision_target}}{{.decision_target}}{{else}}keep current / verification{{end}}<span class="sub">Since {{timestamp .decision_at}} ({{age .decision_at $measurements.captured_at}})</span></td></tr>
+        <tr><th scope="row">Hold</th><td>{{number .diagnostics.hold_remaining_seconds 0}} s remaining<span class="sub">Selection observed: {{timestamp .diagnostics.selection_observed_at}} ({{age .diagnostics.selection_observed_at $measurements.captured_at}})</span></td></tr>
+        <tr><th scope="row">Challenge</th><td>{{text .diagnostics.challenge_tag}}<span class="sub">Started: {{timestamp .diagnostics.challenge_since}} ({{age .diagnostics.challenge_since $measurements.captured_at}})</span></td></tr>
+        <tr><th scope="row">Margin comparison</th><td>Incumbent: {{number .diagnostics.incumbent_score 2}}; needed: {{number .diagnostics.required_score 2}}<span class="sub">An unscored incumbent has no score threshold. Higher-tier return skips the margin. Qualification still requires hold and fresh verification.</span></td></tr>
+        <tr><th scope="row">Provider tiers</th><td>{{range $index, $tier := .priorities}}<div>Tier {{inc $index}}: {{range $tier}}<span class="tag">{{.}} </span>{{end}}</div>{{else}}All providers share eligibility.{{end}}</td></tr>
+        <tr><th scope="row">Actual members</th><td>{{range .members}}<span class="member">{{.}}</span>{{end}}</td></tr>
+        <tr><th scope="row">Unmeasured members</th><td>{{range .unmeasured}}<span class="member">{{.}}</span>{{else}}None{{end}}</td></tr>
+      </tbody></table>
+      <div class="wrap" tabindex="0" role="region" aria-label="Managed selector candidates">
+      <table class="candidates selector-candidates"><thead><tr><th scope="col">Candidate / roles</th><th scope="col">Health / eligibility</th><th scope="col">Selector ranking score</th><th scope="col">Successful scored samples</th><th scope="col">Probes / routine due</th><th scope="col">Verification / passive deferral</th></tr></thead><tbody>
+      {{range .candidates}}<tr{{if .policy.current}} class="current"{{end}}>
+        <th scope="row" class="tag">{{text .tag}}<span class="sub">Provider: {{text .provider}}</span>
+          {{range .via}}<span class="sub via">via {{.from}}: {{.kind}} {{.to}}{{if .resolved}} (resolved {{.resolved}}){{end}}</span>{{end}}
+          {{if .policy.current}}<strong class="sub">current</strong>{{end}}
+          {{range .active_selectors}}<span class="sub">Active in {{.}}</span>{{end}}
+          {{if .shortlisted}}<span class="sub">shortlist</span>{{end}}{{if .rotation_pool}}<span class="sub">rotation pool</span>{{end}}{{if .rotating}}<span class="sub">rotation due now</span>{{end}}
+        </th>
+        <td>{{text .health}}<span class="sub">{{text .policy.eligibility}}</span><span class="sub">Tier: {{text .policy.tier}}</span>
+          <span class="sub">Healthy evidence: {{age .healthy_at $measurements.captured_at}}</span><span class="sub">Failures: {{text .failures}}; failed probe: {{text .failed_probe}}</span>
+          {{if not .path_available}}<span class="sub">Path unavailable</span>{{end}}
+        </td>
+        <td>{{with .policy}}<strong>{{if .score_details.scored}}{{number .score_details.value 2}}{{else}}unscored{{end}}</strong>
+          <span class="sub">Base weight {{number .base_weight 2}}; effective {{number .score_details.weight 2}}{{if .weight_override}} (selector override){{else}} (provider/global){{end}}</span>
+          <span class="sub">Window: {{number .score_details.window_seconds 0}} s</span>
+          {{if .score_details.scored}}<span class="sub">Median {{number .score_details.median_mbps 1}} Mbps / {{number .score_details.median_latency_ms 1}} ms; cap {{number .score_details.cap_mbps 1}} Mbps</span>
+          <span class="sub">Rate factor {{number .score_details.rate_factor 3}} &times; latency factor {{number .score_details.latency_factor 3}} &times; weight {{number .score_details.weight 2}}</span>{{else}}<span class="sub">Needs healthy state and a successful scored sample in this window.</span>{{end}}
+          {{if .recovery_score_details}}<span class="sub">Failover / bootstrap ignores margin</span>{{else if .higher_tier}}<span class="sub">Higher tier: no margin needed</span>{{else if not .current}}<span class="sub">Ranking margin qualifies: {{text .margin_pass}}</span>{{end}}
+          {{$freshPass := .fresh_margin_pass}}
+          {{with .fresh_score_details}}<div class="comparison">Fresh verification score ({{number .window_seconds 0}} s): {{if .scored}}{{number .value 2}}{{else}}unscored{{end}}
+            {{if .scored}}<span class="sub">Median {{number .median_mbps 1}} Mbps / {{number .median_latency_ms 1}} ms; factors {{number .rate_factor 3}} &times; {{number .latency_factor 3}} &times; weight {{number .weight 2}}</span>{{end}}
+          </div><span class="sub">Fresh margin qualifies: {{text $freshPass}}; evidence must also postdate challenge start.</span>{{end}}
+          {{with .recovery_score_details}}<div class="comparison">Failover / bootstrap ranking (all retained history): {{if .scored}}{{number .value 2}}{{else}}unscored{{end}}
+            {{if .scored}}<span class="sub">Median {{number .median_mbps 1}} Mbps / {{number .median_latency_ms 1}} ms; factors {{number .rate_factor 3}} &times; {{number .latency_factor 3}} &times; weight {{number .weight 2}}</span>{{end}}
+          </div>{{end}}
+        {{end}}</td>
+        <td>{{range .policy.score_details.samples}}<div class="sample">{{number .mbps 1}} Mbps / {{number .latency_ms 1}} ms<span class="sub">{{age .at $measurements.captured_at}}; {{if .counted}}counts{{else if .in_window}}in window, not counted{{else}}outside window{{end}}</span></div>{{else}}No scored samples{{end}}</td>
+        <td>{{range probes .}}<div class="probe">{{.Kind}}: {{text .Outcome}}<span class="sub">Attempt / completion: {{age .Last $measurements.captured_at}}</span></div>{{end}}
+          {{range $kind,$due := .routine_due}}<span class="sub">{{$kind}} routine due: {{age $due $measurements.captured_at}}</span>{{end}}
+          {{with .running}}<strong class="sub">Running: {{.}}</strong>{{end}}{{with .confirm}}<span class="sub">Confirmation: {{.}}</span>{{end}}{{if .held}}<span class="sub">Failure held for uplink check</span>{{end}}
+        </td>
+        <td>{{range .requested}}<div>Requested {{.probe}} by {{.selector}}<span class="sub">Retry: {{age .retry_at $measurements.captured_at}}; due: {{.due}}</span></div>{{else}}No requested verification{{end}}
+          <span class="sub">Passive: {{text .passive_reason}}</span><span class="sub">Deferred until: {{timestamp .throughput_deferred_until}}</span><span class="sub">Deferrals: {{text .throughput_deferrals}}</span>
+        </td>
+      </tr>{{end}}
+      </tbody></table></div>
+    </article>
+    {{end}}{{end}}
   </section>
+  {{with $measurements.settings}}
+  <section aria-labelledby="policy-settings"><h2 id="policy-settings">Polling and decision rules</h2>
+    <table class="kv"><tbody>
+      <tr><th scope="row">Inspection / gate</th><td>Inspect {{number .inspect_seconds 0}} s; active gate {{number .gate_active_seconds 0}} s; standby gate {{number .gate_standby_seconds 0}} s</td></tr>
+      <tr><th scope="row">Throttle / throughput</th><td>Throttle {{number .throttle_seconds 0}} s; active throughput {{number .throughput_active_seconds 0}} s; shortlist throughput {{number .throughput_shortlist_seconds 0}} s</td></tr>
+      <tr><th scope="row">Provider sampling</th><td>{{range $provider,$schedule := .providers}}<div>{{if $provider}}{{$provider}}{{else}}Unprefixed provider{{end}}: shortlist {{$schedule.shortlist_size}}; rotation {{$schedule.rotation_seconds}} s</div>{{end}}</td></tr>
+      <tr><th scope="row">Throughput budget</th><td>Skip {{number .throughput_skip_mib 1}} MiB; evidence {{number .throughput_evidence_mib 1}} MiB; max {{number .throughput_max_mib 1}} MiB; {{number .throughput_seconds 1}} s; cap {{number .rate_cap_mbps 1}} Mbps</td></tr>
+      <tr><th scope="row">Workers / timeouts</th><td>{{text .probe_workers}} gate workers; one download slot; timeout {{number .probe_timeout_seconds 1}} s; stall {{number .probe_stall_seconds 1}} s</td></tr>
+      <tr><th scope="row">Elective switching</th><td>Hold {{number .hold_seconds 0}} s; margin {{number .margin 2}}x; fresh proof {{number .fresh_sample_seconds 0}} s; retry {{number .challenge_retry_seconds 0}} s</td></tr>
+      <tr><th scope="row">Score windows</th><td>Current {{number .active_score_seconds 0}} s; standby {{number .standby_score_seconds 0}} s</td></tr>
+    </tbody></table>
+    <p class="meta">Score = weight &times; (min(median Mbps, cap) / 10)^0.6 &times; (200 / max(median latency ms, 20))^0.4. The last three successful primary throughput samples can count; fallback success can prove health but is not scored.</p>
+    <p class="meta">Failed-current failover bypasses hold and margin, but needs replacement threshold evidence after failure. Bootstrap selects a healthy eligible candidate. Higher-tier return still needs hold and fresh proof. Unresolved higher-tier health can block lower tiers.</p>
+    <p class="meta">Routine due times are not promised start times. Requests and confirmations, missing paths, uplink checks, worker limits and passive deferral affect scheduling.</p>
+  </section>{{end}}
   <section aria-labelledby="candidates">
     <h2 id="candidates">Candidates{{with $measurements.candidates}} ({{len .}}){{end}}</h2>
+    <p class="meta">Base scores use provider/global weights and a 48-hour window. Selector decisions use their own weights and windows in the tables above.</p>
     {{if $measurements.candidates}}
     <div class="wrap" tabindex="0" role="region" aria-label="Candidates table">
       <table class="candidates"><thead><tr>
         <th scope="col">Candidate / provider</th><th scope="col">Health</th>
-        <th scope="col">Score</th><th scope="col">Latency (ms)</th>
+        <th scope="col">Base score (48h)</th><th scope="col">Latency (ms)</th>
         <th scope="col">Last throughput sample</th><th scope="col">Probe results / last attempt</th>
         <th scope="col">Passive deferral</th>
       </tr></thead><tbody>

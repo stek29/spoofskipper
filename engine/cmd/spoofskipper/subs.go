@@ -15,6 +15,7 @@ import (
 
 	"github.com/stek29/spoofskipper/engine/internal/config"
 	"github.com/stek29/spoofskipper/engine/internal/subs"
+	"github.com/stek29/spoofskipper/engine/internal/subs/links"
 	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
 
@@ -134,6 +135,11 @@ func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	output = transform.AssignFingerprints(output, providers.Fingerprints)
+	for _, outbound := range output.Outbounds {
+		if err := links.ValidateOutbound(outbound); err != nil {
+			return err
+		}
+	}
 	if err := generation.Verify(); err != nil {
 		return err
 	}

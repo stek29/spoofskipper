@@ -174,6 +174,9 @@ func optionType(valueType reflect.Type, segments []string, node *object, walked 
 		return valueType, mapValue, nil
 	}
 	name := segments[0]
+	if valueType.Kind() == reflect.Struct {
+		name = strings.ToLower(name)
+	}
 	walked = strings.TrimPrefix(walked+"."+name, ".")
 	var child *object
 	if node != nil {
@@ -181,7 +184,6 @@ func optionType(valueType reflect.Type, segments []string, node *object, walked 
 	}
 	switch valueType.Kind() {
 	case reflect.Struct:
-		name = strings.ToLower(name)
 		candidates := jsonFields(valueType)[name]
 		if len(candidates) == 0 {
 			return nil, false, refuse("sb-unknown", "this sing-box has no option ", walked)
@@ -345,7 +347,7 @@ func (d *decoder) fallback(outboundType string, options *object) error {
 			return jPath
 		}
 		// a type first: it tells which options the structure has
-		iType, jType := strings.HasSuffix(settings[i].path, ".type"), strings.HasSuffix(settings[j].path, ".type")
+		iType, jType := strings.HasSuffix(strings.ToLower(settings[i].path), ".type"), strings.HasSuffix(strings.ToLower(settings[j].path), ".type")
 		if iType != jType {
 			return iType
 		}
@@ -408,6 +410,19 @@ func (d *decoder) fallback(outboundType string, options *object) error {
 		options.set(path, value)
 	}
 	d.notEnabled(structType, options, "")
+	return nil
+}
+
+// Re-read the completed options with the runtime schema: changing a union's
+// type must not leave fields that belong only to its previous shape.
+func validateOptions(outboundType string, options *object) error {
+	content, err := json.Marshal(options)
+	if err != nil {
+		return err
+	}
+	if err := json.UnmarshalContextDisallowUnknownFields(context.Background(), content, reflect.New(optionTypes[outboundType]).Interface()); err != nil {
+		return E.New("invalid outbound options after link parameters")
+	}
 	return nil
 }
 

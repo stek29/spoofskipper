@@ -51,10 +51,60 @@ and their results appear in status and logs.
   requests the same operation.
 - `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
   in the `runtime` section enables the optional read-only HTTP dashboard.
-  The page uses embedded Go HTML templates and a local stylesheet, with compact
-  tables for selectors, candidates and passive traffic. It requires no JavaScript
+  The page uses embedded Go HTML templates and a local stylesheet, with
+  selector decision tables, provider status and passive traffic. It requires no JavaScript
   or external assets; reload the page to update. `/status` serves the same JSON
   as the control command.
+
+Provider status separates refresh attempts and successful fetches from the
+snapshot currently used by the engine. Rows include the active snapshot's fetch
+and activation times, next attempt, polling interval, outbound count, cached or
+stale state, and a bounded error category. Unknown values are `null` in JSON
+and a dash in HTML. A successful fetch does not make its metadata active until
+the corresponding configuration is activated.
+
+Provider polling shows the explicit override, when configured, and the effective
+interval. Without an override, the advertised interval is capped by the global
+refresh interval. The next attempt also accounts for manager retry backoff; it
+is not a promise that a request will start at that instant. An activated
+generation whose snapshot persistence fails remains visible as active data with
+a persistence error; the previous durable snapshots remain available on disk.
+
+Each managed selector has its own member table and decision explanation. These
+show effective provider weights and tiers, score factors and paired samples,
+eligibility, hold/challenge state, requested verification, and probe scheduling.
+The immediate selected member is separate from the resolved TCP outbound;
+tag-only `via` lines distinguish selector choices from detours. Original authored
+nesting is not recoverable after managed-selector flattening.
+
+The global candidate table's base score uses the provider weight and a 48-hour
+window. It is not the selector's decision score. Selector tables apply the
+effective override and relevant score windows. Fresh 30-second verification and
+retained-history recovery scores have their own fields and labels.
+Settings shown on the page are
+an explicit public projection of polling, sampling and switching rules, without
+probe URLs or private configuration. Status inspection does not run selection
+decisions or advance challenges. Snapshot and selection-inspection timestamps
+identify stale observations, including when probes are disabled.
+
+The engine retains these common subscription response headers when valid:
+
+| Header | Meaning |
+| --- | --- |
+| `Subscription-Userinfo` | `upload`, `download`, `total` in bytes; `expire` as Unix seconds |
+| `profile-title` | Plain UTF-8 or `base64:`-encoded provider title |
+| `announce` | Plain UTF-8 or `base64:`-encoded provider announcement |
+| `profile-update-interval` | Advertised refresh interval in hours |
+
+These are client conventions, not a universal Xray subscription specification.
+Quota values are provider-reported and separate from passive traffic counters.
+Partial or invalid optional metadata remains unknown without rejecting valid
+outbounds; a missing or zero expiry is not a date in 1970. Remaining quota is
+clamped to zero when exceeded, with an explicit exceeded flag. Titles and
+announcements are bounded, escaped text; they are never rendered as HTML or
+automatically followed as links. Request URLs, headers and HWID values are not
+exposed in provider status. Known request credentials echoed in text are
+suppressed before persistence and status projection.
 
 The service emits JSON events with redacted errors and suppresses core
 logs by default. `serve -diagnostics` can expose configuration values in
@@ -175,8 +225,13 @@ By default, configuration commands redact errors and suppress Jsonnet
 
 The subscription parser uses podkop-engine's `sharelink` to decode VLESS,
 Trojan, Shadowsocks, VMess, SOCKS, HTTP(S), Hysteria 1 and 2, TUIC, AnyTLS
-and NaiveProxy links. The current engine build lacks NaiveProxy runtime
-support. Upstream sing-box lacks xHTTP and VLESS encryption, which the
+and NaiveProxy link syntax. The current engine build lacks NaiveProxy runtime
+support and rejects those outbounds before accepting a provider snapshot.
+Parsed outbounds are checked against the compiled runtime's option schema and
+supported protocols, including after configured transformations and in
+`subs parse`. This validation does not dial proxies or resolve references to
+outbounds defined elsewhere in the configuration. Upstream sing-box lacks
+xHTTP and VLESS encryption, which the
 decoder refuses because the pinned core does not support them. Providers exclude
 xHTTP by default. The decoder also refuses links with certificate hashes
 (`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
@@ -184,6 +239,10 @@ hashes. REALITY links requesting `pqv` verification are also refused because
 the embedded core cannot perform that server identity check. Well-formed link
 tags stay compatible with Python while
 outbound JSON can differ. The provider log records only warning counts.
+HTTP links with paths are treated as web pages, including paths containing
+`@`; URL userinfo must encode reserved characters. Fallback transport options
+are checked against their final type, and concrete Hysteria fallback ports are
+normalized to the runtime's singleton-range format.
 Regexes use Go's
 `regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
 lookarounds and backreferences are not supported. Templates support `{field}`

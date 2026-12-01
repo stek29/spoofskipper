@@ -54,6 +54,8 @@ type Scheduler struct {
 	managed     []string
 	policies    map[string]*policy.Policy
 	reasons     map[string]string
+	decisions   map[string]decisionRecord
+	inspectedAt time.Time
 	rotation    map[string]time.Time
 
 	jobs          map[policy.Key]job
@@ -87,7 +89,7 @@ func New(statePath string, log func(string, map[string]any)) *Scheduler {
 	}
 	return &Scheduler{
 		log: log, store: store, rotation: store.Rotation(),
-		policies: map[string]*policy.Policy{}, reasons: map[string]string{},
+		policies: map[string]*policy.Policy{}, reasons: map[string]string{}, decisions: map[string]decisionRecord{},
 		jobs: map[policy.Key]job{}, held: map[policy.Key]measure.Result{},
 		passive: make(map[policy.Key]*throughputDeferral),
 	}
@@ -96,6 +98,7 @@ func New(statePath string, log func(string, map[string]any)) *Scheduler {
 // Configure transfers ownership of client to the scheduler.
 func (s *Scheduler) Configure(ctx context.Context, core Core, client ProbeClient, config render.Config, candidates []policy.Candidate, cfg settings.Settings) error {
 	s.Invalidate()
+	clear(s.decisions)
 	if !cfg.ProbesEnabled {
 		if client != nil {
 			client.Close()
@@ -165,6 +168,7 @@ func (s *Scheduler) configure(ctx context.Context, core Core, client ProbeClient
 		if !slices.Contains(managed, selector) {
 			delete(s.policies, selector)
 			delete(s.reasons, selector)
+			delete(s.decisions, selector)
 		}
 	}
 	if !sameThroughputSettings(s.cfg, cfg) {
@@ -195,6 +199,7 @@ func (s *Scheduler) Restrict(cfg settings.Settings) {
 		} else {
 			delete(s.policies, selector)
 			delete(s.reasons, selector)
+			delete(s.decisions, selector)
 		}
 	}
 	s.managed = allowed

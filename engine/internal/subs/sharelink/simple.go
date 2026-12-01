@@ -135,6 +135,11 @@ func (d *decoder) socks() (any, error) {
 // "https://". Only with a port and without a path: anything else is the address of a
 // page or of a subscription, pasted where a proxy was meant.
 func (d *decoder) httpProxy() (any, error) {
+	// HTTP URLs have a path after the authority, even when it contains an @.
+	// Other link schemes tolerate unescaped slashes in passwords.
+	if _, path, found := strings.Cut(d.body, "/"); found && path != "" {
+		return nil, refuse("http-not-a-proxy", "an http address with a path is read as the address of a page, not of a proxy")
+	}
 	user, hasUser, server, path, err := parseAuthority(d.body, 0)
 	if err != nil {
 		if strings.Contains(err.Error(), "missing server port") {

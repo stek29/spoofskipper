@@ -26,6 +26,17 @@ details { margin-top: 4px; }
 summary { cursor: pointer; }
 code { font-size: 12px; overflow-wrap: anywhere; }
 .identity { max-width: 36ch; }
+.providers th[scope="row"] { font-weight: normal; }
+.quota { white-space: nowrap; }
+.announcement p { white-space: pre-line; overflow-wrap: anywhere; }
+.selector-detail { margin-top: 24px; border-top: 2px solid #8886; }
+.selector-detail h3 { font-size: 16px; overflow-wrap: anywhere; }
+.selector-candidates td { min-width: 22ch; max-width: 42ch; }
+.selector-candidates .sub { margin-top: 3px; }
+.selector-candidates .probe { white-space: normal; }
+.selector-candidates .probe .sub { display: block; }
+.sample + .sample { margin-top: 8px; }
+.member { display: inline-block; margin-right: 1em; overflow-wrap: anywhere; }
 @media (max-width: 600px) {
   body { margin: 12px; }
   h1 { font-size: 21px; }

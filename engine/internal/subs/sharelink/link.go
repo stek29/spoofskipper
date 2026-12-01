@@ -160,6 +160,9 @@ func Decode(link string) (*Outbound, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := validateOptions(linkScheme.outbound, options); err != nil {
+		return nil, nil, err
+	}
 	var unknown []string
 	for key := range d.query {
 		if !knownKeys[key] && !d.known[key] && key != "" {
@@ -267,7 +270,7 @@ func checkServerPorts(options *object) error {
 		}
 	}
 	total := 0
-	for _, item := range ranges {
+	for index, item := range ranges {
 		from, to, isRange := strings.Cut(item, ":")
 		if !isRange {
 			to = from
@@ -289,6 +292,19 @@ func checkServerPorts(options *object) error {
 		if total > 65535 {
 			return refuse("ports", "the list of ports names more ports than there are")
 		}
+		// The runtime requires a colon even for one concrete port.
+		if !isRange {
+			ranges[index] = from + ":" + to
+		}
+	}
+	if _, scalar := value.(string); scalar {
+		options.put("server_ports", ranges[0])
+	} else if len(ranges) > 0 {
+		normalized := make([]any, len(ranges))
+		for i, item := range ranges {
+			normalized[i] = item
+		}
+		options.put("server_ports", normalized)
 	}
 	return nil
 }

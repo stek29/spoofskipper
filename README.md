@@ -309,6 +309,9 @@ docker compose exec sing-tun spoofskipper ctl reload
 docker compose exec sing-tun spoofskipper ctl refresh
 ```
 
+The optional static status page shows provider refreshes and reported quota,
+per-selector scores and decision rules, probe schedules, and passive traffic.
+Provider billing totals are separate from locally observed traffic.
 For details, see [the engine README](engine/README.md#manager).
 
 On a cold start, the manager establishes working configured outbound paths

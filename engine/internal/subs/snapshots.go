@@ -35,7 +35,9 @@ type Snapshot struct {
 	FetchedAt float64 `json:"fetched_at"`
 	Output    Output  `json:"output"`
 	// ProfileRefreshSeconds is the advertised refresh interval, if any.
-	ProfileRefreshSeconds float64 `json:"profile_refresh_seconds,omitempty"`
+	ProfileRefreshSeconds float64   `json:"profile_refresh_seconds,omitempty"`
+	Metadata              *Metadata `json:"metadata,omitempty"`
+	ActivatedAt           float64   `json:"activated_at,omitempty"`
 }
 
 // ReadSnapshot returns the provider's snapshot, or nil when it has none.
