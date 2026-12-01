@@ -13,6 +13,9 @@ release and package architecture before installing. The signed index is hosted
 on GitHub Pages; it points directly to immutable APK assets in versioned GitHub
 Releases. APK files are not duplicated on Pages. PR builds are validation
 artifacts; only tested master releases are signed and published.
+Automatic publication requires a `VERSION_ENGINE` bump. Other changes still
+build and validate packages; an explicit master workflow dispatch can publish a
+new version or retry a release under the same immutable-version checks.
 
 Install the public signing key after checking its fingerprint, then add the
 repository. Installation does not supply a routing profile. If a valid profile
@@ -21,6 +24,8 @@ already exists, the initial package installation can start the service:
 ```sh
 (
 set -eu
+apk update
+apk add wget-ssl
 wget -O /tmp/spoofskipper.pem \
   https://stek29.github.io/spoofskipper/openwrt/spoofskipper.pem
 echo 'e65888075d86756d4996114c6b766dcc2803d54efd5db4f22a8d4b1a174dd61d  /tmp/spoofskipper.pem' \
@@ -34,6 +39,11 @@ apk update
 apk add spoofskipper spoofskipper-ui
 )
 ```
+
+Use the official OpenWrt repositories for the `wget-ssl` prerequisite. The stock
+`uclient-fetch` downloader timed out connecting to GitHub during acceptance;
+the official GNU Wget/OpenSSL alternative successfully fetched the same release
+URLs through the unmodified APK client. TLS and package signatures stay enabled.
 
 Omit `spoofskipper-ui` for a headless installation. Keep signature verification
 enabled. To update these packages, use `apk upgrade spoofskipper spoofskipper-ui`.

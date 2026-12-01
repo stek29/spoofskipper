@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.package.outputs.version }}
+      publish: ${{ steps.release.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -99,6 +100,19 @@ jobs:
             go version -m "$binary_dir/spoofskipper"
           } > "$output_dir/build-info.txt"
           bash openwrt/feed/test.sh "$apk_tool" "$PACKAGE_VERSION" "$output_dir" "$binary_dir"
+      - name: Determine whether this version needs publication
+        id: release
+        if: github.repository == 'stek29/spoofskipper' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            publish=true
+          else
+            publish=$(python3 openwrt/feed/release.py --needed "$PACKAGE_VERSION")
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: spoofskipper-openwrt-aarch64_cortex-a53
@@ -108,7 +122,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.repository == 'stek29/spoofskipper' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    if: github.repository == 'stek29/spoofskipper' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment: openwrt-signing
     outputs:
