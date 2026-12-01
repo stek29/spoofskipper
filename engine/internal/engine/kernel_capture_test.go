@@ -4,9 +4,11 @@ package engine
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
@@ -111,4 +113,79 @@ func planAdmits(p *capture.Plan, src, dst netip.Addr, network string, port uint1
 		}
 	}
 	return false
+}
+
+// The packet matcher alone cannot decide whether a matched action terminates
+// routing. Observe the outbound selected by the real TCP route dispatch.
+type captureOutboundObserver struct {
+	adapter.ConnectionTracker
+	tag string
+}
+
+func (o *captureOutboundObserver) RoutedConnection(_ context.Context, conn net.Conn, _ adapter.InboundContext, _ adapter.Rule, outbound adapter.Outbound) net.Conn {
+	o.tag = outbound.Tag()
+	return conn
+}
+
+func TestKernelPlanBypassFallthrough(t *testing.T) {
+	cfg, err := render.Decode([]byte(`{
+ "kernel_capture":{"inbound":"tun","ingress_interfaces":["lan-test"],"mark":4,"mask":4,"table":180,"priority":1200},
+ "inbounds":[{"type":"tun","tag":"tun","interface_name":"sstun","stack":"system","dns_mode":"disabled"}],
+ "outbounds":[{"type":"direct","tag":"exempt"},{"type":"direct","tag":"captured"}],
+ "route":{"rules":[
+ {"action":"bypass","source_ip_cidr":"192.0.2.0/25","outbound":"exempt"},
+ {"action":"bypass","ip_cidr":"127.0.0.0/8"},
+ {"outbound":"captured","kernel_capture":true,"ip_cidr":"127.0.0.0/8"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := RuntimeContext(t.Context(), false)
+	prepared, err := PrepareConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := prepared.Options()
+	opts.Inbounds = nil
+	core, err := Start(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	router := service.FromContext[adapter.Router](core.Context())
+	observer := new(captureOutboundObserver)
+	router.AppendTracker(observer)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dst := listener.Addr().(*net.TCPAddr).AddrPort()
+	for _, tc := range []struct{ source, tag string }{{"192.0.2.1", "exempt"}, {"192.0.2.192", "captured"}} {
+		src := netip.MustParseAddr(tc.source)
+		reader, writer := net.Pipe()
+		done := make(chan struct{})
+		observer.tag = ""
+		router.RouteConnectionEx(ctx, reader, adapter.InboundContext{Inbound: "tun", InboundType: "tun", Source: M.Socksaddr{Addr: src}, Destination: M.SocksaddrFromNetIP(dst)}, func(error) { close(done) })
+		writer.Close()
+		if err := listener.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("router did not close the connection")
+		}
+		if observer.tag != tc.tag {
+			t.Fatalf("%s: router selected %q, want %q", src, observer.tag, tc.tag)
+		}
+		admitted := planAdmits(prepared.CapturePlan(), src, dst.Addr(), "tcp", dst.Port())
+		if admitted != (observer.tag == "captured") {
+			t.Fatalf("%s: planner admitted=%v, router selected %q", src, admitted, observer.tag)
+		}
+	}
 }

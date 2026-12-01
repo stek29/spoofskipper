@@ -38,6 +38,10 @@ func (c *compiler) routeRule(rule object, designated bool) ([]Alternative, error
 		}
 	} else if designated || act != "bypass" {
 		return nil, errors.New("unsupported action before or at designated rule")
+	} else if rule["outbound"] == nil || rule["outbound"] == "" {
+		// With auto_redirect disabled the native router continues after a
+		// bypass without an outbound, applying none of its route options.
+		return nil, nil
 	}
 	match := maps.Clone(rule)
 	delete(match, "action")

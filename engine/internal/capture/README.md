@@ -37,7 +37,8 @@ the same ordered rules. Mark, mask, bypass mark, table and priority are
 unsigned JSON integers. The capture table is distinct from the native TUN table.
 
 An annotated terminal route admits matching raw IP packets. An earlier
-unannotated terminal route or bypass rule exempts matching packets.
+unannotated terminal route or bypass with an outbound exempts matching packets.
+A bypass without an outbound continues to the next rule.
 A positive inbound restriction for another inbound can exclude even a
 sniff or DNS rule from projection. Other preceding actions or predicates
 outside the supported subset fail validation with their rule index.
