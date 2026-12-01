@@ -265,6 +265,9 @@ networks:
 route `fakeip` and `nat64` ranges for corresponding containers on your network (static routes are enough)
 
 ### run
+For the rasputin migration, keep a quiesced backup and the
+[manual rollback procedure](scripts/rasputin-rollback.md) available before cutover.
+
 The `sing-tun` service runs the Go engine with embedded sing-box. Its image tag
 uses `REVISION_SINGBOX`, `REVISION_ALPINE_IMAGE`, and `VERSION_ENGINE` from `.env`.
 
