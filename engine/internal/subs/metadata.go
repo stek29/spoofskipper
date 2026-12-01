@@ -14,7 +14,8 @@ import (
 )
 
 // Metadata contains only accepted subscription response fields, never raw headers.
-// A nil counter is unknown; zero is a reported value, not an unlimited plan.
+// A nil total is unknown. A reported total of zero indicates unlimited quota,
+// which has no numeric remaining byte count.
 type Metadata struct {
 	ProfileRefreshSeconds float64 `json:"profile_refresh_seconds"`
 	ProfileTitle          string  `json:"profile_title"`
@@ -171,14 +172,20 @@ func (m Metadata) Safe(requestURL string, headers map[string]string) Metadata {
 	if m.UploadBytes != nil && m.DownloadBytes != nil && *m.UploadBytes <= math.MaxUint64-*m.DownloadBytes {
 		used := *m.UploadBytes + *m.DownloadBytes
 		m.UsedBytes = &used
-		if m.TotalBytes != nil {
-			exceeded := used > *m.TotalBytes
-			remaining := uint64(0)
-			if !exceeded {
-				remaining = *m.TotalBytes - used
-			}
-			m.RemainingBytes, m.QuotaExceeded = &remaining, &exceeded
+	}
+	if m.TotalBytes == nil {
+		return m
+	}
+	if *m.TotalBytes == 0 {
+		exceeded := false
+		m.QuotaExceeded = &exceeded
+	} else if m.UsedBytes != nil {
+		exceeded := *m.UsedBytes > *m.TotalBytes
+		remaining := uint64(0)
+		if !exceeded {
+			remaining = *m.TotalBytes - *m.UsedBytes
 		}
+		m.RemainingBytes, m.QuotaExceeded = &remaining, &exceeded
 	}
 	return m
 }

@@ -35,6 +35,7 @@ var statusPage = template.Must(template.New("dashboard.html").Funcs(template.Fun
 	"members":   dashboardMembers,
 	"label":     func(value any) string { return strings.ReplaceAll(dashboardText(value), "_", " ") },
 	"inc":       func(n int) int { return n + 1 },
+	"unlimited": func(total any) bool { return total == json.Number("0") },
 	"positive": func(value any) bool {
 		n, ok := value.(json.Number)
 		if !ok {
