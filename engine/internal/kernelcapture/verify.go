@@ -3,6 +3,7 @@
 package kernelcapture
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -90,11 +91,42 @@ type nftRule struct {
 	Expr           []json.RawMessage
 }
 
+func ruleExpressions(expr []json.RawMessage) ([]byte, error) {
+	canonical := slices.Clone(expr)
+	for index, raw := range canonical {
+		var statement, match, right map[string]json.RawMessage
+		var members []json.RawMessage
+		if json.Unmarshal(raw, &statement) != nil ||
+			json.Unmarshal(statement["match"], &match) != nil ||
+			json.Unmarshal(match["right"], &right) != nil ||
+			json.Unmarshal(right["set"], &members) != nil || len(members) < 2 {
+			continue
+		}
+		slices.SortFunc(members, func(left, right json.RawMessage) int {
+			return bytes.Compare(left, right)
+		})
+		var err error
+		if right["set"], err = json.Marshal(members); err != nil {
+			return nil, err
+		}
+		if match["right"], err = json.Marshal(right); err != nil {
+			return nil, err
+		}
+		if statement["match"], err = json.Marshal(match); err != nil {
+			return nil, err
+		}
+		if canonical[index], err = json.Marshal(statement); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(canonical)
+}
+
 func (p *program) checkRule(rule *nftRule, index int) ([32]byte, error) {
 	if index >= len(p.rules) || rule.Chain != "classify" || rule.Comment != p.rules[index] || len(rule.Expr) == 0 {
 		return [32]byte{}, errors.New("staged classifier rule differs from program")
 	}
-	raw, err := json.Marshal(rule.Expr)
+	raw, err := ruleExpressions(rule.Expr)
 	return sha256.Sum256(raw), err
 }
 
@@ -124,7 +156,7 @@ func (p *program) recordEcho(raw []byte, live bool) error {
 				if _, dup := p.hookRules[r.Chain]; dup || len(r.Expr) == 0 {
 					return errors.New("invalid capture hook acknowledgement")
 				}
-				expr, err := json.Marshal(r.Expr)
+				expr, err := ruleExpressions(r.Expr)
 				if err != nil {
 					return err
 				}
@@ -155,8 +187,8 @@ func (b *Backend) verifyStage(ctx context.Context, p *program) error {
 	if err := p.verifyInventory(raw, false); err != nil {
 		return err
 	}
-	p.verified = sha256.Sum256(raw)
-	return nil
+	p.verified, err = inventoryDigest(raw, false)
+	return err
 }
 
 // Validate one observed generation against the program and the expressions
@@ -214,7 +246,7 @@ func (p *program) verifyInventory(raw []byte, live bool) error {
 		}
 		if r := obj.Rule; r != nil {
 			if live && (r.Chain == "ingress" || r.Chain == "output" && p.output) {
-				expr, err := json.Marshal(r.Expr)
+				expr, err := ruleExpressions(r.Expr)
 				if err != nil || hooks[r.Chain] || sha256.Sum256(expr) != p.hookRules[r.Chain] {
 					return errors.New("incorrect live capture hook rule")
 				}
@@ -299,8 +331,8 @@ func (p *program) verifyInventory(raw []byte, live bool) error {
 }
 
 // nft's JSON output includes runtime counters and remaining element lifetime
-// even in stateless mode. Exclude only those changing fields from audits.
-func inventoryDigest(raw []byte) ([32]byte, error) {
+// even in stateless mode. Ignore those fields for live inventories.
+func inventoryDigest(raw []byte, live bool) ([32]byte, error) {
 	var list struct{ Nftables []map[string]json.RawMessage }
 	if err := json.Unmarshal(raw, &list); err != nil {
 		return [32]byte{}, err
@@ -308,7 +340,24 @@ func inventoryDigest(raw []byte) ([32]byte, error) {
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
 	for _, entry := range list.Nftables {
-		if data, ok := entry["counter"]; ok {
+		if data, ok := entry["rule"]; ok {
+			var rule map[string]json.RawMessage
+			if err := json.Unmarshal(data, &rule); err != nil {
+				return [32]byte{}, err
+			}
+			var expr []json.RawMessage
+			if err := json.Unmarshal(rule["expr"], &expr); err != nil {
+				return [32]byte{}, err
+			}
+			var err error
+			if rule["expr"], err = ruleExpressions(expr); err != nil {
+				return [32]byte{}, err
+			}
+			if entry["rule"], err = json.Marshal(rule); err != nil {
+				return [32]byte{}, err
+			}
+		}
+		if data, ok := entry["counter"]; ok && live {
 			var counter map[string]json.RawMessage
 			if err := json.Unmarshal(data, &counter); err != nil {
 				return [32]byte{}, err
@@ -317,7 +366,7 @@ func inventoryDigest(raw []byte) ([32]byte, error) {
 			delete(counter, "packets")
 			entry["counter"], _ = json.Marshal(counter)
 		}
-		if data, ok := entry["set"]; ok {
+		if data, ok := entry["set"]; ok && live {
 			var header struct{ Name string }
 			if err := json.Unmarshal(data, &header); err != nil {
 				return [32]byte{}, err
