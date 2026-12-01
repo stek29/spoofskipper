@@ -266,10 +266,12 @@ route `fakeip` and `nat64` ranges for corresponding containers on your network (
 
 ### run
 The `sing-tun` service runs the Go engine with embedded sing-box. Its image tag
-uses `REVISION_SINGBOX`, `REVISION_ALPINE_IMAGE`, and `VERSION_ENGINE` from `.env`.
+combines the engine release counter and the pinned sing-box fork version, for
+example `v9-sb1.14.6-ss.1`. After testing engine image changes, bump
+`VERSION_ENGINE` in `.env` and run `python3 scripts/engine-image-tag.py --write`.
 
-images are built and published to GHCR from the pinned versions in `.env`.
-Each image uses a tag made from the upstream revision and the local package version:
+The other images are built and published to GHCR from the pinned versions in
+`.env`. Their tags combine the upstream revision and the local package version.
 
 ```sh
 REVISION_ALPINE_IMAGE=3.24.2

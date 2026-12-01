@@ -67,8 +67,33 @@ func TestOtherTransports(t *testing.T) {
 
 func TestWarnings(t *testing.T) {
 	t.Parallel()
-	_, warnings := decodeJSON(t, "vless://"+testUUID+"@example.org:443?security=reality&pbk=K&pqv=V&ech=E&fm=F&type=grpc&authority=a")
-	require.Len(t, warnings, 4)
+	_, warnings := decodeJSON(t, "vless://"+testUUID+"@example.org:443?security=reality&pbk=K&ech=E&fm=F&type=grpc&authority=a")
+	require.Len(t, warnings, 3)
+}
+
+func TestRealityPQV(t *testing.T) {
+	t.Parallel()
+	base := "vless://" + testUUID + "@example.org:443?security=reality&pbk=K"
+	for _, parameter := range []string{
+		"&pqv=private-canary",
+		"&PQV=private-canary",
+		"&pqv=&PQV=private-canary",
+		"&PQV=private-canary&pqv=",
+	} {
+		outbound, warnings, err := Decode(base + parameter)
+		require.Nil(t, outbound)
+		require.Empty(t, warnings)
+		var refusal *Refusal
+		require.ErrorAs(t, err, &refusal)
+		require.Equal(t, "reality-pqv", refusal.ID)
+		require.EqualError(t, err, "REALITY ML-DSA-65 server verification (pqv) is not supported")
+	}
+	for _, parameter := range []string{"", "&pqv="} {
+		outbound, warnings, err := Decode(base + parameter)
+		require.NoError(t, err)
+		require.NotNil(t, outbound)
+		require.Empty(t, warnings)
+	}
 }
 
 func TestErrors(t *testing.T) {

@@ -38,8 +38,8 @@ func (o Outbound) MarshalJSON() ([]byte, error) {
 	return whole.MarshalJSON()
 }
 
-// Refusal is the error of a link that asks for what sing-box cannot do, where the server
-// cannot be reached without it. ID names the rule (see the policy table).
+// Refusal is the error of a link whose connection or server identity requirements
+// sing-box cannot satisfy. ID names the rule (see the policy table).
 type Refusal struct {
 	ID      string
 	message string
@@ -511,7 +511,8 @@ func parseQuery(rawQuery string) (values map[string]string, names map[string]str
 		}
 		name := key
 		key = strings.ToLower(key)
-		if _, exists := values[key]; !exists {
+		if first, exists := values[key]; !exists || (key == "pqv" && first == "" && value != "") {
+			// A blank duplicate must not hide a requested REALITY verification key.
 			values[key] = value
 			names[key] = name
 		}

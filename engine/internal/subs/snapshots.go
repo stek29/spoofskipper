@@ -8,6 +8,7 @@ package subs
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,8 +39,44 @@ type Snapshot struct {
 }
 
 // ReadSnapshot returns the provider's snapshot, or nil when it has none.
-// Numbers stay json.Number, so duplicate detection and rendering never round.
 func ReadSnapshot(stateDir, prefix string) (*Snapshot, error) {
+	snapshots, err := readSnapshots(stateDir, []Spec{{Prefix: prefix}})
+	return snapshots[prefix], err
+}
+
+// Numbers stay json.Number, so duplicate detection and rendering never round.
+func readSnapshots(stateDir string, specs []Spec) (map[string]*Snapshot, error) {
+	snapshots := make(map[string]*Snapshot, len(specs))
+	if len(specs) == 0 {
+		return snapshots, nil
+	}
+	dir, err := openSnapshotDir(context.Background(), stateDir, false, false)
+	if err != nil || dir == nil {
+		return snapshots, err
+	}
+	defer dir.Close()
+	journal, err := readSnapshotJournal(dir.Name())
+	if err != nil {
+		return nil, err
+	}
+	for _, spec := range specs {
+		prefix := spec.Prefix
+		snapshot := journal[prefix]
+		if snapshot == nil {
+			snapshot, err = readFlatSnapshot(stateDir, prefix)
+			if err != nil {
+				return nil, err
+			}
+			if snapshot == nil {
+				continue
+			}
+		}
+		snapshots[prefix] = snapshot
+	}
+	return snapshots, nil
+}
+
+func readFlatSnapshot(stateDir, prefix string) (*Snapshot, error) {
 	data, err := os.ReadFile(SnapshotPath(stateDir, prefix))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -47,37 +84,45 @@ func ReadSnapshot(stateDir, prefix string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	var s Snapshot
-	if err := decodeSingleJSON(data, &s); err != nil || s.Provider != prefix || len(s.Output.Outbounds) == 0 {
+	var snapshot Snapshot
+	if err := decodeSingleJSON(data, &snapshot); err != nil || !validSnapshot(prefix, &snapshot) {
 		return nil, fmt.Errorf("invalid provider snapshot for %q", prefix)
 	}
-	return &s, nil
+	return &snapshot, nil
 }
 
-// WriteSnapshot stores a snapshot atomically, formatted like state.write_json
-// (two-space indent, non-ASCII kept, trailing newline).
+// WriteSnapshot stores one snapshot in the Python manager's format.
 func WriteSnapshot(stateDir string, s *Snapshot) error {
+	if s == nil {
+		return errors.New("invalid provider snapshot")
+	}
+	committed, err := publishSnapshots(context.Background(), stateDir, map[string]*Snapshot{s.Provider: s}, nil)
+	if committed {
+		return nil
+	}
+	return err
+}
+
+func encodeSnapshots(value any) ([]byte, error) {
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(s); err != nil {
-		return err
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
 	}
-	return atomicWrite(SnapshotPath(stateDir, s.Provider), buffer.Bytes())
+	return buffer.Bytes(), nil
 }
 
 // LoadSnapshots reads the last-good output of every spec that has one.
 func LoadSnapshots(stateDir string, specs []Spec) (map[string]Output, error) {
-	outputs := map[string]Output{}
-	for _, spec := range specs {
-		s, err := ReadSnapshot(stateDir, spec.Prefix)
-		if err != nil {
-			return nil, err
-		}
-		if s != nil {
-			outputs[spec.Prefix] = s.Output
-		}
+	snapshots, err := readSnapshots(stateDir, specs)
+	if err != nil {
+		return nil, err
+	}
+	outputs := make(map[string]Output, len(snapshots))
+	for prefix, snapshot := range snapshots {
+		outputs[prefix] = snapshot.Output
 	}
 	return outputs, nil
 }

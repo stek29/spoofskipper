@@ -172,6 +172,9 @@ func (d *decoder) security(defaultSecurity string) (*option.OutboundTLSOptions, 
 		return nil, err
 	}
 	if security == "reality" {
+		if d.query["pqv"] != "" {
+			return nil, refuse("reality-pqv", "REALITY ML-DSA-65 server verification (pqv) is not supported")
+		}
 		if d.query["pbk"] == "" {
 			return nil, E.New("missing REALITY public key (pbk)")
 		}
@@ -182,9 +185,6 @@ func (d *decoder) security(defaultSecurity string) (*option.OutboundTLSOptions, 
 			Enabled:   true,
 			PublicKey: d.query["pbk"],
 			ShortID:   d.query["sid"],
-		}
-		if d.query["pqv"] != "" {
-			d.warn("pqv (the ML-DSA-65 check of the REALITY server) is not supported, the server is not verified with it")
 		}
 	}
 	return tlsOptions, nil
