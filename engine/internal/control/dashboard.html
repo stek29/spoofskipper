@@ -168,6 +168,7 @@
         <th scope="col">Outbound</th><th scope="col">Window</th>
         <th scope="col">Download bytes / packets</th><th scope="col">Upload bytes / packets</th>
         <th scope="col">Last traffic</th><th scope="col">Last download</th>
+        <th scope="col">Closed / failed</th>
       </tr></thead><tbody>
       {{range .passive_traffic}}<tr>
         <th scope="row" class="tag">{{text .key.Tag}}
@@ -180,10 +181,26 @@
         <td class="numeric">{{text .download_bytes}}<span class="sub">{{text .download_packets}} packets</span></td>
         <td class="numeric">{{text .upload_bytes}}<span class="sub">{{text .upload_packets}} packets</span></td>
         <td class="nowrap">{{timestamp .last_traffic_at}}</td><td class="nowrap">{{timestamp .last_download_at}}</td>
+        <td class="numeric">{{text .passive_attempts}} / {{text .passive_failures}}</td>
       </tr>{{end}}
       </tbody></table>
     </div>
     {{else}}<p class="meta">No recent passive traffic reported.</p>{{end}}
+    {{with .traffic_seen}}
+    <p class="meta">Last seen per outbound since engine start; display only. Closed / failed counts the window's finished TCP connections and those that uploaded without any download; they only request an early gate probe.</p>
+    <div class="wrap" tabindex="0" role="region" aria-label="Last seen table">
+      <table><thead><tr>
+        <th scope="col">Outbound</th><th scope="col">Last seen</th><th scope="col">Last download</th>
+        <th scope="col">Since start (down / up)</th>
+      </tr></thead><tbody>
+      {{range .}}<tr>
+        <th scope="row" class="tag">{{text .key.Tag}}</th>
+        <td class="nowrap">{{age .last_traffic_at $measurements.captured_at}}</td><td class="nowrap">{{age .last_download_at $measurements.captured_at}}</td>
+        <td class="numeric">{{bytes .download_bytes}} / {{bytes .upload_bytes}}</td>
+      </tr>{{end}}
+      </tbody></table>
+    </div>
+    {{end}}
     </details>
   </section>
   {{else}}<p>Waiting for status.</p>{{end}}

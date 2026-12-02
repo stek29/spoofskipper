@@ -85,3 +85,44 @@ func (s *Scheduler) deferThroughput(key policy.Key, now time.Time) bool {
 	s.deferralsStarted++
 	return true
 }
+
+const (
+	passiveFailureMin      = 5
+	passiveConfirmCooldown = 5 * time.Minute
+)
+
+// passiveConfirm turns a burst of client connections that die without any
+// download into an immediate gate probe. It never changes health itself:
+// client traffic can fail for reasons that have nothing to do with the proxy.
+func (s *Scheduler) passiveConfirm(now time.Time) {
+	if s.downloads == nil {
+		return
+	}
+	for key := range s.passiveConfirmAt {
+		if _, ok := s.candidates[key]; !ok {
+			delete(s.passiveConfirmAt, key)
+		}
+	}
+	for _, key := range s.order {
+		sample, d := s.samples[key], s.passive[key]
+		if d == nil || sample.Health != policy.Healthy || sample.Failures != 0 || sample.Confirm != "" || s.paths[key] == "" {
+			continue
+		}
+		if _, running := s.jobs[key]; running {
+			continue
+		}
+		if at, ok := s.passiveConfirmAt[key]; ok && now.Sub(at) < passiveConfirmCooldown {
+			continue
+		}
+		attempts, failures, download := s.downloads.PassiveFailures(key, s.paths[key], d.generation)
+		if failures < passiveFailureMin || failures*2 < attempts || download != 0 {
+			continue
+		}
+		if s.passiveConfirmAt == nil {
+			s.passiveConfirmAt = map[policy.Key]time.Time{}
+		}
+		s.passiveConfirmAt[key] = now
+		sample.Confirm = measure.Gate
+		s.log("passive_confirm_triggered", map[string]any{"candidate": key.Tag, "failures": failures, "attempts": attempts})
+	}
+}
