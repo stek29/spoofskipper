@@ -13,6 +13,11 @@ import (
 )
 
 var errSavedEgress = errors.New("saved core has incompatible egress ownership")
+
+// errSavedCapture marks a saved core written with the removed annotated capture
+// format. Like errSavedEgress it is retained on disk and stays dormant until a
+// fresh render of the (migrated) profile has started.
+var errSavedCapture = errors.New("saved core uses the removed capture format")
 var errEgressRestart = errors.New("runtime.egress changed; restart the service")
 
 func matchesMark(value any, expected uint32) bool {

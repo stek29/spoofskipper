@@ -85,15 +85,22 @@ func (l *Lifecycle) Recover(ctx context.Context) error {
 		return err
 	}
 	cfg, err := l.Factory.PrepareSaved(raw)
-	if errors.Is(err, errSavedEgress) {
+	if errors.Is(err, errSavedEgress) || errors.Is(err, errSavedCapture) {
 		// Retain the prior generation on disk for an explicit restart with
-		// matching ownership, or until a replacement has started.
+		// matching ownership, or until a replacement has started. A saved
+		// generation in the removed capture format is never started: its
+		// routing is not the new profile's, so the service stays dormant
+		// until a fresh render succeeds.
 		if interrupted {
 			if err := state.Remove(l.path("activating")); err != nil {
 				return ErrRecovery
 			}
 		}
 		l.current = raw
+		if errors.Is(err, errSavedCapture) {
+			l.event("saved_capture_format_removed")
+			return nil
+		}
 		l.event("saved_egress_incompatible")
 		return nil
 	}

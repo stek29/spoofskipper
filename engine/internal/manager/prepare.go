@@ -262,6 +262,9 @@ func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := capture.RejectLegacy(config); err != nil {
+		return nil, errors.Join(errSavedCapture, err)
+	}
 	g, err := render.NewGraph(config)
 	if err != nil {
 		return nil, err
