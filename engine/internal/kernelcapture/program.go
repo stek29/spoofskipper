@@ -184,7 +184,11 @@ func build(plan *capture.Plan, table, token string) (*program, string, error) {
 				return nil, "", err
 			}
 			if ok {
-				if err := p.rule(append(dst, src...), "counter return"); err != nil {
+				scope, err := p.match(r.Scope)
+				if err != nil {
+					return nil, "", err
+				}
+				if err := p.rule(slices.Concat(dst, scope, src), "counter return"); err != nil {
 					return nil, "", err
 				}
 			}

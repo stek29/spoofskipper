@@ -39,7 +39,7 @@ func TestKernelPlanMatchesPinnedOrderedRouter(t *testing.T) {
 	if err := render.ApplyCapture(config); err != nil {
 		t.Fatal(err)
 	}
-	local := []byte(`{"version":4,"rules":[{"ip_cidr":["192.0.2.0/24","10.0.0.0/8"]},{"ip_cidr":"2001:db8::/32"}]}`)
+	local := []byte(`{"version":4,"rules":[{"ip_cidr":["192.0.2.0/24","10.0.0.0/8"]},{"ip_cidr":"2001:db8::/32"},{"ip_cidr":"203.0.113.0/24","network":"tcp","port_range":["440:450"],"port":[7900]}]}`)
 	snap, _, plan, err := capture.Compile(config, func(path string) ([]byte, error) {
 		if path != "matrix.json" {
 			t.Fatal(path)
@@ -70,14 +70,14 @@ func TestKernelPlanMatchesPinnedOrderedRouter(t *testing.T) {
 	}
 	defer instance.Close()
 	rules := service.FromContext[adapter.Router](instance.Context()).Rules()
-	// Rules 0-2 are the explicit sniff, private and unrelated rules, 3 is the
-	// matrix exclusion and 4-6 are the capture rules.
+	// Rule 0 is the explicit sniff, 1 the matrix exclusion and 2-4 the capture
+	// rules, all ahead of the terminal private and unrelated rules 5 and 6.
 	if len(rules) != 7 {
 		t.Fatalf("got %d core rules", len(rules))
 	}
 	captured := 0
 	for _, src := range []string{"10.1.2.3", "10.0.0.5", "fd01::1", "2001:db8:1::1", "192.0.2.1"} {
-		for _, dst := range []string{"10.2.0.1", "192.0.2.32", "192.0.2.192", "198.51.100.12", "198.51.100.200", "203.0.113.1", "2001:db8::55", "2001:db9::1", "fe80::1"} {
+		for _, dst := range []string{"10.2.0.1", "192.0.2.32", "192.0.2.192", "198.51.100.12", "198.51.100.200", "203.0.113.1", "10.0.0.1", "2001:db8::55", "2001:db9::1", "fe80::1"} {
 			srcIP, dstIP := netip.MustParseAddr(src), netip.MustParseAddr(dst)
 			if srcIP.Is4() != dstIP.Is4() {
 				continue
@@ -88,7 +88,7 @@ func TestKernelPlanMatchesPinnedOrderedRouter(t *testing.T) {
 					for idx, rule := range rules {
 						meta := adapter.InboundContext{Inbound: "tun", Source: M.Socksaddr{Addr: srcIP}, Destination: M.Socksaddr{Addr: dstIP, Port: port}, Network: network}
 						if rule.Match(&meta) {
-							want = idx >= 4 && idx <= 6
+							want = idx >= 2 && idx <= 4
 							break
 						}
 					}
@@ -109,7 +109,7 @@ func TestKernelPlanMatchesPinnedOrderedRouter(t *testing.T) {
 		src, dst string
 		port     uint16
 		want     bool
-	}{{"10.0.0.5", "192.0.2.32", 80, true}, {"10.1.0.5", "192.0.2.32", 80, false}, {"10.1.0.5", "192.0.2.32", 443, false}, {"10.1.0.5", "198.51.100.200", 80, true}, {"10.0.0.5", "203.0.113.9", 80, false}, {"10.0.0.5", "198.51.100.12", 7899, true}} {
+	}{{"10.0.0.5", "192.0.2.32", 80, true}, {"10.1.0.5", "192.0.2.32", 80, false}, {"10.1.0.5", "192.0.2.32", 443, false}, {"10.1.0.5", "198.51.100.200", 80, true}, {"10.0.0.5", "203.0.113.9", 80, false}, {"10.0.0.5", "203.0.113.9", 443, true}, {"10.1.0.5", "203.0.113.9", 443, false}, {"10.1.0.5", "203.0.113.9", 80, false}, {"10.0.0.5", "198.51.100.12", 7899, true}} {
 		if got := planAdmits(plan, netip.MustParseAddr(tc.src), netip.MustParseAddr(tc.dst), "tcp", tc.port); got != tc.want {
 			t.Errorf("%s > %s:%d got %t", tc.src, tc.dst, tc.port, got)
 		}
@@ -122,8 +122,11 @@ func planAdmits(p *capture.Plan, src, dst netip.Addr, network string, port uint1
 	contains := func(ps []netip.Prefix, addr netip.Addr) bool {
 		return slices.ContainsFunc(ps, func(p netip.Prefix) bool { return p.Contains(addr) })
 	}
+	transport := func(m capture.Match) bool {
+		return (m.Network == "" || m.Network == network) && (len(m.Ports) == 0 || slices.ContainsFunc(m.Ports, func(r capture.PortRange) bool { return port >= r.First && port <= r.Last }))
+	}
 	for _, r := range p.Rules {
-		if contains(r.ExcludeSource, src) && contains(r.Destination, dst) {
+		if contains(r.ExcludeSource, src) && contains(r.Destination, dst) && transport(r.Scope) {
 			return false
 		}
 	}
@@ -132,7 +135,7 @@ func planAdmits(p *capture.Plan, src, dst netip.Addr, network string, port uint1
 			continue
 		}
 		for _, m := range r.Match {
-			if (m.Network == "" || m.Network == network) && (len(m.Ports) == 0 || slices.ContainsFunc(m.Ports, func(r capture.PortRange) bool { return port >= r.First && port <= r.Last })) {
+			if transport(m) {
 				return true
 			}
 		}

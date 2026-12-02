@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // DefaultInbound names the TUN inbound captured traffic enters.
@@ -37,19 +38,12 @@ type Host struct {
 	Priority          uint32   `json:"priority"`
 }
 
-// MatchSpec restricts a rule to one transport and optionally to its
-// destination ports. An empty Network matches every transport.
-type MatchSpec struct {
-	Network string
-	Ports   []uint16
-}
-
 // RuleSpec is one declarative capture rule. It is the single source of both
 // the generated sing-box route rules and the kernel classifier rules.
 type RuleSpec struct {
 	RuleSets        []string
 	Outbound        string
-	Match           []MatchSpec
+	Match           []Match
 	ExcludeSource   []string
 	ExcludeOutbound string
 }
@@ -194,37 +188,81 @@ func parseHost(raw any) (*Host, error) {
 	return h, nil
 }
 
-func parseMatch(raw any, where string) (MatchSpec, error) {
+// parsePortRange reads sing-box's "first:last" syntax; either end may be
+// omitted.
+func parsePortRange(s string) (PortRange, bool) {
+	lo, hi, ok := strings.Cut(s, ":")
+	r := PortRange{1, 65535}
+	for _, f := range []struct {
+		text string
+		dst  *uint16
+	}{{lo, &r.First}, {hi, &r.Last}} {
+		if f.text == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(f.text, 10, 16)
+		if err != nil || n == 0 {
+			return r, false
+		}
+		*f.dst = uint16(n)
+	}
+	return r, ok && r.First <= r.Last
+}
+
+// parsePorts reads the port and port_range fields shared by capture matches
+// and rule-set rules into merged inclusive ranges.
+func parsePorts(obj map[string]any, where string) ([]PortRange, error) {
+	var ports []PortRange
+	if v, present := obj["port"]; present {
+		items, ok := v.([]any)
+		if !ok {
+			items = []any{v}
+		}
+		for _, item := range items {
+			n, ok := uintValue(item, 65535)
+			if !ok || n == 0 {
+				return nil, fmt.Errorf("%s: port must list integers from 1 to 65535", where)
+			}
+			ports = append(ports, PortRange{uint16(n), uint16(n)})
+		}
+	}
+	if v, present := obj["port_range"]; present {
+		items, ok := stringList(v)
+		if !ok {
+			return nil, fmt.Errorf("%s: port_range must list first:last strings", where)
+		}
+		for _, item := range items {
+			r, ok := parsePortRange(item)
+			if !ok {
+				return nil, fmt.Errorf("%s: invalid port_range %q", where, item)
+			}
+			ports = append(ports, r)
+		}
+	}
+	if len(ports) == 0 && (obj["port"] != nil || obj["port_range"] != nil) {
+		return nil, fmt.Errorf("%s: port must not be empty", where)
+	}
+	return mergeRanges(ports), nil
+}
+
+func parseMatch(raw any, where string) (Match, error) {
 	obj, ok := raw.(map[string]any)
 	if !ok || len(obj) == 0 {
-		return MatchSpec{}, fmt.Errorf("%s must be a non-empty object", where)
+		return Match{}, fmt.Errorf("%s must be a non-empty object", where)
 	}
-	if err := objectFields(obj, where, "network", "port"); err != nil {
-		return MatchSpec{}, err
+	if err := objectFields(obj, where, "network", "port", "port_range"); err != nil {
+		return Match{}, err
 	}
-	var m MatchSpec
+	var m Match
 	if v, present := obj["network"]; present {
 		m.Network, _ = v.(string)
 		if m.Network != "tcp" && m.Network != "udp" {
-			return MatchSpec{}, fmt.Errorf("%s: network must be \"tcp\" or \"udp\"", where)
+			return Match{}, fmt.Errorf("%s: network must be \"tcp\" or \"udp\"", where)
 		}
 	}
-	if v, present := obj["port"]; present {
-		items, ok := v.([]any)
-		if !ok || len(items) == 0 || m.Network == "" {
-			return MatchSpec{}, fmt.Errorf("%s: port must be a non-empty array and requires network", where)
-		}
-		seen := map[uint16]bool{}
-		for _, item := range items {
-			n, ok := uintValue(item, 65535)
-			if !ok || n == 0 || seen[uint16(n)] {
-				return MatchSpec{}, fmt.Errorf("%s: port must list distinct integers from 1 to 65535", where)
-			}
-			seen[uint16(n)] = true
-			m.Ports = append(m.Ports, uint16(n))
-		}
-	}
-	return m, nil
+	var err error
+	m.Ports, err = parsePorts(obj, where)
+	return m, err
 }
 
 // Parse validates the shape of a `capture` object. It does not look at the
@@ -329,15 +367,25 @@ func ruleSetRef(tags []string) any {
 	return anyList(tags)
 }
 
-func (m MatchSpec) route() map[string]any {
-	out := map[string]any{"network": m.Network}
-	if len(m.Ports) > 0 {
-		// The rendered tree holds only decoded JSON values (see render.Decode).
-		ports := make([]any, len(m.Ports))
-		for i, port := range m.Ports {
-			ports[i] = json.Number(strconv.Itoa(int(port)))
+func (m Match) route() map[string]any {
+	out := map[string]any{}
+	if m.Network != "" {
+		out["network"] = m.Network
+	}
+	// The rendered tree holds only decoded JSON values (see render.Decode).
+	var ports, ranges []any
+	for _, r := range m.Ports {
+		if r.First == r.Last {
+			ports = append(ports, json.Number(strconv.Itoa(int(r.First))))
+		} else {
+			ranges = append(ranges, fmt.Sprintf("%d:%d", r.First, r.Last))
 		}
+	}
+	if ports != nil {
 		out["port"] = ports
+	}
+	if ranges != nil {
+		out["port_range"] = ranges
 	}
 	return out
 }

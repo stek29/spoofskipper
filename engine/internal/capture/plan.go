@@ -21,21 +21,25 @@ import (
 type PortRange struct{ First, Last uint16 }
 
 // Match is one transport alternative. An empty Network matches any transport.
-// Ports are a union of inclusive ranges and require a Network.
+// Ports are a union of inclusive ranges (nil: any port) and require a Network
+// in plans; a capture match may omit the Network, meaning tcp and udp.
 type Match struct {
 	Network string
 	Ports   []PortRange
 }
 
-// Rule captures traffic to Destination, the union of its rule sets without
-// private and special-purpose ranges (the template routes those directly
-// before any capture rule). Sources in ExcludeSource are exempted
-// from this rule only: their packets to Destination are not steered.
+// Rule is one destination group of a capture rule: Destination is the union
+// of the rule-set rules sharing the transport Scope. Packets to Destination
+// within Scope from ExcludeSource are exempted from this rule only: they are
+// not steered. Match lists the capture alternatives, each already intersected
+// with Scope, so the rule steers the packets that both a capture match and a
+// rule-set rule select (sing-box semantics).
 type Rule struct {
 	RuleSets      []string
 	Outbound      string
 	Destination   []netip.Prefix
 	ExcludeSource []netip.Prefix
+	Scope         Match
 	Match         []Match
 }
 
@@ -81,7 +85,7 @@ type compiler struct {
 	sets                     map[string]int
 	declarations, nativeSets []any
 	sources                  []Source
-	compiled                 map[string][]netip.Prefix
+	compiled                 map[string][]group
 	read                     func(string) ([]byte, error)
 	bytes                    int
 }
@@ -112,7 +116,7 @@ func Compile(config object, read func(string) ([]byte, error)) (snapshot, native
 	}
 	route, _ := config["route"].(object)
 	declarations, _ := route["rule_set"].([]any)
-	c := compiler{read: read, declarations: slices.Clone(declarations), nativeSets: slices.Clone(declarations), sets: map[string]int{}, compiled: map[string][]netip.Prefix{}}
+	c := compiler{read: read, declarations: slices.Clone(declarations), nativeSets: slices.Clone(declarations), sets: map[string]int{}, compiled: map[string][]group{}}
 	for i, raw := range declarations {
 		decl, _ := raw.(object)
 		if _, ok := decl[snapshotKey]; ok && read != nil {
@@ -130,32 +134,42 @@ func Compile(config object, read func(string) ([]byte, error)) (snapshot, native
 		}
 	}
 	for i, r := range spec.Rules {
-		rule := Rule{RuleSets: r.RuleSets, Outbound: r.Outbound}
-		var groups [][]netip.Prefix
+		var groups []group
 		for _, tag := range r.RuleSets {
 			set, err := c.resolve(tag)
 			if err != nil {
 				return nil, nil, nil, fmt.Errorf("capture.rules[%d]: rule_set %q: %w", i, tag, err)
 			}
-			groups = append(groups, set)
+			for _, g := range set {
+				groups = addGroup(groups, g.dst, g.m)
+			}
 		}
-		union, err := unionPrefixes(groups...)
-		if err == nil {
-			rule.Destination, err = publicOnly(union)
-		}
-		if err != nil || len(rule.Destination) == 0 {
-			return nil, nil, nil, fmt.Errorf("capture.rules[%d]: rule sets contain no public destination prefix", i)
-		}
-		if rule.ExcludeSource, err = r.excluded(); err != nil {
+		excluded, err := r.excluded()
+		if err != nil {
 			return nil, nil, nil, fmt.Errorf("capture.rules[%d]: %w", i, err)
 		}
-		if r.Wildcard() {
-			rule.Match = []Match{{}}
+		alternatives := []Match{{}}
+		if !r.Wildcard() {
+			alternatives = nil
+			for _, m := range r.Match {
+				alternatives = append(alternatives, m.expand()...)
+			}
 		}
-		for _, m := range r.Match {
-			rule.Match = append(rule.Match, Match{Network: m.Network, Ports: portRanges(m.Ports)})
+		for _, g := range groups {
+			dst, err := unionPrefixes(g.dst)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("capture.rules[%d]: %w", i, err)
+			}
+			rule := Rule{RuleSets: r.RuleSets, Outbound: r.Outbound, Destination: dst, ExcludeSource: excluded, Scope: g.m}
+			for _, m := range alternatives {
+				if x, ok := g.m.intersect(m); ok && !slices.ContainsFunc(rule.Match, x.equal) {
+					rule.Match = append(rule.Match, x)
+				}
+			}
+			if len(rule.Match) > 0 || len(excluded) > 0 {
+				p.Rules = append(p.Rules, rule)
+			}
 		}
-		p.Rules = append(p.Rules, rule)
 	}
 	snapRoute := maps.Clone(route)
 	if declarations != nil {

@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/netip"
+	"slices"
 	"strings"
 
 	C "github.com/sagernet/sing-box/constant"
@@ -51,13 +51,13 @@ func Refresh(snapshot object, read func(string) ([]byte, error)) (object, object
 	return Compile(config, read)
 }
 
-// resolve returns the destination prefixes of one referenced rule set. Sets
-// are plain destination lists: every rule holds only ip_cidr.
-func (c *compiler) resolve(tag string) ([]netip.Prefix, error) {
+// resolve returns the destination groups of one referenced rule set: its
+// ip_cidr rules grouped by their optional transport restriction.
+func (c *compiler) resolve(tag string) ([]group, error) {
 	if set, ok := c.compiled[tag]; ok {
 		return set, nil
 	}
-	var set []netip.Prefix
+	var set []group
 	idx, ok := c.sets[tag]
 	if !ok {
 		return set, errors.New("unknown tag")
@@ -140,58 +140,61 @@ func (c *compiler) resolve(tag string) ([]netip.Prefix, error) {
 	if len(rules) == 0 || len(rules) > maxSetRules {
 		return set, errors.New("empty or oversized rule set")
 	}
-	var cidrs []string
 	for i, raw := range rules {
 		rule, _ := raw.(object)
-		values, err := setCIDRs(rule)
+		gs, err := setGroups(rule)
 		if err != nil {
-			return set, fmt.Errorf("rules[%d]: %w", i, err)
+			return nil, fmt.Errorf("rules[%d]: %w", i, err)
 		}
-		cidrs = append(cidrs, values...)
-	}
-	set, err = prefixes(cidrs)
-	if err != nil {
-		return nil, err
-	}
-	if len(set) == 0 {
-		return nil, errors.New("rule set has no destination prefix")
+		for _, g := range gs {
+			set = addGroup(set, g.dst, g.m)
+		}
 	}
 	c.compiled[tag] = set
 	return set, nil
 }
 
-// setCIDRs accepts only a plain destination list. Ports, networks, domains,
-// logical combinations and inversion belong to the capture rule's match.
-func setCIDRs(rule object) ([]string, error) {
+// setGroups accepts a default rule of ip_cidr with optional network, port and
+// port_range, which the core ANDs. Domains, logical combinations and inversion
+// are rejected: the classifier sees only addresses and transports.
+func setGroups(rule object) ([]group, error) {
 	if rule == nil {
 		return nil, errors.New("expected a native rule object")
 	}
 	for k, v := range rule {
 		switch {
-		case k == "ip_cidr":
+		case k == "ip_cidr" || k == "network" || k == "port" || k == "port_range":
 		case k == "type" && (v == "default" || v == ""):
 		case k == "invert" && v == false:
 		default:
-			return nil, errors.New("capture rule sets may only contain ip_cidr rules")
+			return nil, errors.New("capture rule sets may only contain ip_cidr, network, port and port_range")
 		}
 	}
-	switch v := rule["ip_cidr"].(type) {
-	case string:
-		return []string{v}, nil
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			s, ok := item.(string)
-			if !ok {
-				return nil, errors.New("invalid ip_cidr")
-			}
-			out = append(out, s)
-		}
-		if len(out) > 0 {
-			return out, nil
-		}
+	cidrs, ok := stringList(rule["ip_cidr"])
+	if !ok {
+		return nil, errors.New("rule requires ip_cidr")
 	}
-	return nil, errors.New("rule requires ip_cidr")
+	dst, err := prefixes(cidrs)
+	if err != nil {
+		return nil, err
+	}
+	ports, err := parsePorts(rule, "rule")
+	if err != nil {
+		return nil, err
+	}
+	networks := []string{""}
+	if v, present := rule["network"]; present {
+		if networks, ok = stringList(v); !ok || slices.ContainsFunc(networks, func(n string) bool { return n != "tcp" && n != "udp" }) {
+			return nil, errors.New("rule network must be tcp or udp")
+		}
+	} else if len(ports) > 0 {
+		networks = []string{"tcp", "udp"}
+	}
+	var out []group
+	for _, n := range networks {
+		out = append(out, group{dst, Match{n, ports}})
+	}
+	return out, nil
 }
 
 // Bound nesting before the recursive, type-dispatched native decoder runs.

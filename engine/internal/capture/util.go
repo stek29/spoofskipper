@@ -51,42 +51,72 @@ func unionPrefixes(groups ...[]netip.Prefix) ([]netip.Prefix, error) {
 	return set.Prefixes(), nil
 }
 
-// Exactly the raw-IP exclusions in sing/common/network.IsPublicAddr, which the
-// template's `ip_is_private` route rule sends to the direct outbound before
-// any capture rule.
-var privateCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "224.0.0.0/4", "169.254.0.0/16", "0.0.0.0", "fc00::/7", "::1", "ff00::/8", "fe80::/10", "::"}
-
-// publicOnly removes the private and special-purpose ranges from a union.
-func publicOnly(ps []netip.Prefix) ([]netip.Prefix, error) {
-	var b netipx.IPSetBuilder
-	for _, p := range ps {
-		b.AddPrefix(p)
-	}
-	private, err := prefixes(privateCIDRs)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range private {
-		b.RemovePrefix(p)
-	}
-	set, err := b.IPSet()
-	if err != nil {
-		return nil, err
-	}
-	return set.Prefixes(), nil
-}
-
-// portRanges sorts ports and merges adjacent values into inclusive ranges.
-func portRanges(ports []uint16) []PortRange {
-	sorted := slices.Clone(ports)
-	slices.SortFunc(sorted, cmp.Compare[uint16])
+// mergeRanges sorts port ranges and merges overlapping or adjacent ones.
+func mergeRanges(ranges []PortRange) []PortRange {
+	sorted := slices.Clone(ranges)
+	slices.SortFunc(sorted, func(a, b PortRange) int { return cmp.Compare(a.First, b.First) })
 	var out []PortRange
-	for _, p := range sorted {
-		if n := len(out); n > 0 && int(p) <= int(out[n-1].Last)+1 {
-			out[n-1].Last = max(out[n-1].Last, p)
+	for _, r := range sorted {
+		if n := len(out); n > 0 && int(r.First) <= int(out[n-1].Last)+1 {
+			out[n-1].Last = max(out[n-1].Last, r.Last)
 			continue
 		}
-		out = append(out, PortRange{p, p})
+		out = append(out, r)
 	}
 	return out
+}
+
+func (m Match) equal(o Match) bool {
+	return m.Network == o.Network && slices.Equal(m.Ports, o.Ports)
+}
+
+// expand makes the implicit network of a port-only match explicit.
+func (m Match) expand() []Match {
+	if m.Network == "" && len(m.Ports) > 0 {
+		return []Match{{"tcp", m.Ports}, {"udp", m.Ports}}
+	}
+	return []Match{m}
+}
+
+// intersect returns the packets selected by both matches, or false when
+// none can be. Both must be expanded.
+func (m Match) intersect(o Match) (Match, bool) {
+	switch {
+	case m.Network == "":
+		return o, true
+	case o.Network == "":
+		return m, true
+	case m.Network != o.Network:
+		return Match{}, false
+	case m.Ports == nil:
+		return o, true
+	case o.Ports == nil:
+		return m, true
+	}
+	out := Match{Network: m.Network, Ports: []PortRange{}}
+	for _, a := range m.Ports {
+		for _, b := range o.Ports {
+			if lo, hi := max(a.First, b.First), min(a.Last, b.Last); lo <= hi {
+				out.Ports = append(out.Ports, PortRange{lo, hi})
+			}
+		}
+	}
+	out.Ports = mergeRanges(out.Ports)
+	return out, len(out.Ports) > 0
+}
+
+// group collects destinations that share one transport.
+type group struct {
+	dst []netip.Prefix
+	m   Match
+}
+
+func addGroup(groups []group, dst []netip.Prefix, m Match) []group {
+	for i := range groups {
+		if groups[i].m.equal(m) {
+			groups[i].dst = append(groups[i].dst, dst...)
+			return groups
+		}
+	}
+	return append(groups, group{slices.Clone(dst), m})
 }
