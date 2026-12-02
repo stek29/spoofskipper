@@ -35,7 +35,7 @@ define Package/spoofskipper-ui
   URL:=https://github.com/MetaCubeX/Yacd-meta
   PKGARCH:=all
   LICENSE:=MIT
-  LICENSE_FILES:=clash-ui-licenses/LICENSE clash-ui-licenses/THIRD_PARTY_NOTICES.md clash-ui-licenses/Twemoji-Mozilla-LICENSE.md
+  LICENSE_FILES:=clash-ui-licenses/LICENSE clash-ui-licenses/THIRD_PARTY_NOTICES.md clash-ui-licenses/clash-ui-npm-notices.md clash-ui-licenses/Twemoji-Mozilla-LICENSE.md
 endef
 
 define Package/spoofskipper-ui/description
