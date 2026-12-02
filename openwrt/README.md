@@ -111,7 +111,7 @@ not the installed footprint.
 The package requires an explicitly supplied
 `/etc/spoofskipper/spoofskipper.jsonnet` profile. It does not ship private inputs
 or change firewall zones, DNS forwarding, WAN policy, or offload settings.
-Use the engine's strict v1 configuration format and explicit native capture
+Use the engine's strict v1 configuration format and explicit `capture`
 configuration documented in [the engine README](../engine/README.md) and
 [capture reference](../engine/internal/capture/README.md).
 
@@ -132,7 +132,7 @@ offline copies of every remote startup resource.
 
 FakeIP destinations must remain unreachable through ordinary WAN routing when
 the engine stops. This can use native netifd configuration without enabling
-`kernel_capture` or installing another runtime helper.
+`capture.kernel` or installing another runtime helper.
 
 The synthetic [network example](testdata/fakeip-network) defines destination
 rules for both FakeIP ranges and a dedicated routing table. The table contains

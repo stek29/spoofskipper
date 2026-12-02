@@ -313,7 +313,7 @@ Put the resulting file in the configuration directory and declare its tag in
 `extra_rule_sets` inside `overrides` in `local-spoofskipper.jsonnet`. Use
 `capture` to route matching traffic already entering the TUN. The example uses
 TCP ports 80 and 443 and UDP port 443 for `ss-tcp1620`, and all ports for
-`ss-telegram`.
+`ss-telegram`, and keeps one host on the direct path.
 
 ```jsonnet
 {
@@ -321,36 +321,47 @@ TCP ports 80 and 443 and UDP port 443 for `ss-tcp1620`, and all ports for
     { tag: 'ss-tcp1620', type: 'local', format: 'source', path: 'local-ss-tcp1620.json' },
     { tag: 'ss-telegram', type: 'local', format: 'source', path: 'local-ss-telegram.json' },
   ],
-  capture: [
-    { rule_set: 'ss-tcp1620', network: 'tcp', port: [80, 443] },
-    { rule_set: 'ss-tcp1620', network: 'udp', port: [443] },
-    { rule_set: 'ss-telegram', outbound: 'telegram-selector' },
-  ],
+  capture: {
+    rules: [
+      {
+        rule_set: 'ss-tcp1620',
+        match: [{ network: 'tcp', port: [80, 443] }, { network: 'udp', port: [443] }],
+        exclude_source: ['192.0.2.9/32'],
+      },
+      { rule_set: 'ss-telegram', outbound: 'telegram-selector' },
+    ],
+  },
 }
 ```
 
-Each entry takes a `rule_set` tag or array of tags. `inbound` is a single TUN
-tag and defaults to `tun` in the shipped template. `outbound` names the
-outbound or selector to use and defaults to `tun_outbound` in Jsonnet. Direct `capture`
-entries also default `inbound` to `tun`, but require `outbound`. `network` is
-`tcp`, `udp`, or an array of those values. `port` is an array of integer port
-numbers. Omit these two filters to match all transports and ports.
+Each rule takes a `rule_set` tag or array of tags, whose members must be plain
+`ip_cidr` lists. `outbound` names the outbound or selector to use and defaults
+to `tun_outbound` in the shipped template; it is required with a custom
+builder. `match` is an optional array of `{network, port}` alternatives, where
+`network` is `tcp` or `udp` and `port` is an array of integer port numbers
+that requires a `network`. Omit `match` to capture all transports and ports.
+`exclude_source` lists addresses or prefixes that bypass the rule and go to
+`exclude_outbound` (default `direct`). The captured TUN is `capture.inbound`
+(default `tun`).
 
-Capture entries form one ordered block before the first terminal default
-rule whose only match is an optional inbound restriction covering a captured
-TUN. Put explicit routing exceptions before that fallback. Without such a
-rule, capture is appended to `route.rules` and `route.final` remains the
-fallback. Logical rules are not interpreted as fallbacks.
+The generated rules form one ordered block, source exclusions first, before the
+first terminal default rule whose only match is an optional inbound restriction
+covering the TUN. Put explicit routing exceptions before that fallback. Without
+such a rule, the block is appended to `route.rules` and `route.final` remains
+the fallback. Logical rules are not interpreted as fallbacks.
 
-The Go engine expands `capture` to sing-box route rules. Host firewall and
-policy routing determine which traffic reaches the TUN.
+Without a `kernel` block the Go engine only expands `capture` to sing-box route
+rules; host firewall and policy routing determine which traffic reaches the TUN.
 
-The opt-in [native capture backend](internal/capture/README.md) derives Linux
-nftables rules and policy routing from explicitly designated native rules and
-local source JSON. `check` validates the bounded matcher and `render` emits the
+Adding a `kernel` block to the same object opts in to the
+[native capture backend](internal/capture/README.md): the same rules also
+derive Linux nftables rules and policy routing, with the set contents read from
+the local source JSON. `check` validates the bounded sets and `render` emits the
 native configuration. `serve` owns and reconciles the kernel objects, supports
 live local-source updates, and reports core/kernel convergence in `status.capture`.
-Standalone `run` does not install capture. See the backend documentation for
+Standalone `run` does not install capture. The earlier `capture: [...]` list,
+top-level `kernel_capture` block and `kernel_capture: true` route-rule
+annotations are rejected. See the backend documentation for the kernel block,
 required privileges, egress configuration, update semantics, and offload limits.
 
 ## Build and test
