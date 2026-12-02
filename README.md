@@ -38,9 +38,7 @@ The engine loads `config/sing/spoofskipper.jsonnet` from the configuration
 mount. That tracked entrypoint defines the site's versionable sing-box policy
 and explicitly imports `local-spoofskipper.jsonnet`. Create that ignored file
 with `{}` to use the shipped defaults. Add subscriptions, credentials and any
-private site overrides there. Existing installations should
-[stage and validate a migration](engine/README.md#migrate-a-legacy-go-configuration)
-before pairing the v1 config with the new image.
+private site overrides there.
 
 ```jsonnet
 // config/sing/local-spoofskipper.jsonnet
