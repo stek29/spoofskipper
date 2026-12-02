@@ -41,7 +41,7 @@ site = """{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.5
  inbounds:[{type:'tun',tag:'tun',interface_name:'sstun',address:['172.31.0.1/30','fd42:177::1/126'],stack:'system',dns_mode:'disabled'},
  {type:'mixed',tag:'proxy',listen:'127.0.0.1',listen_port:17080}],
  outbounds:[{type:'direct',tag:'direct'}],
- route:{auto_detect_interface:false,rules:[{action:'reject'}],
+ route:{auto_detect_interface:false,rules:[{inbound:'proxy',rule_set:'members',outbound:'direct'},{action:'reject'}],
  rule_set:[{type:'local',tag:'members',path:'members.json',format:'source'}]}
  }}"""
 (base / "spoofskipper.jsonnet").write_text(site)
