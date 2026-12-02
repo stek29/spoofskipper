@@ -24,29 +24,11 @@ func newObject() *object {
 	return &object{values: make(map[string]any)}
 }
 
-func (o *object) get(key string) (any, bool) {
-	value, exists := o.values[key]
-	return value, exists
-}
-
 func (o *object) put(key string, value any) {
 	if _, exists := o.values[key]; !exists {
 		o.keys = append(o.keys, key)
 	}
 	o.values[key] = value
-}
-
-func (o *object) remove(key string) {
-	if _, exists := o.values[key]; !exists {
-		return
-	}
-	delete(o.values, key)
-	for index, name := range o.keys {
-		if name == key {
-			o.keys = append(o.keys[:index], o.keys[index+1:]...)
-			break
-		}
-	}
 }
 
 func (o *object) empty() bool {
