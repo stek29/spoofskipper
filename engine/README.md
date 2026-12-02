@@ -443,10 +443,9 @@ run `python3 scripts/test_migrate_engine_config.py` for the migration tests.
 
 The [OpenWrt packages](../openwrt/README.md) provide a signed ARM64 APK repository
 with procd supervision, independent capture cleanup, and separate durable state
-and volatile measurements. An optional `spoofskipper-ui` package supplies pinned
-Clash dashboard assets for local serving without a startup download.
-Installation does not configure router firewall or DNS policy.
-`make build-openwrt` omits only the separate native daemon API service, retaining
-Clash API/UI, DNS, all proxy protocols and userspace WARP. `make build` retains
-the full service registry. See the package documentation for persistent FakeIP
-routing and the router-specific build profile.
+and volatile measurements. An optional `spoofskipper-ui` package supplies the
+pinned official sing-box dashboard for serving by the native `api` service
+without a startup download. Installation does not configure router firewall or
+DNS policy. The APK uses the same `make build` as other targets, retaining the
+full service registry. See the package documentation for persistent FakeIP
+routing.
