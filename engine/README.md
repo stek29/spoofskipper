@@ -197,11 +197,13 @@ before requesting reload.
 | Section | Contents |
 | --- | --- |
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
-| `selection` | `managed_selectors`, aliases, weights, priorities, rotation and shortlist policy |
-| `probes` | `enabled`, measurement endpoints, CA, timing and limits |
-| `runtime` | Dashboard address, revision timeout, bootstrap backoff, optional provider egress policy |
+| `selection` | `managed_selectors`, aliases, weights, priorities, per-provider rotation and shortlist policy |
+| `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
+| `runtime` | Dashboard address, revision timeout, optional provider egress policy |
 
-Omit metadata fields to use defaults. Engine metadata is validated before
+Omit metadata fields to use defaults. Probe timing, throughput budgets, worker
+counts, shutdown timeout and bootstrap backoff are fixed and rejected as
+unknown keys. Engine metadata is validated before
 provider fetches. The native builder receives merged `outbounds` and `groups`
 from saved or refreshed snapshots. With no subscriptions, it receives
 `{outbounds: [], groups: {}}`. Provider URLs and headers belong in the static

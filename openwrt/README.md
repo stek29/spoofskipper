@@ -170,9 +170,9 @@ service is re-registered with procd and restarts when its executable changes.
 
 The foreground supervisor forwards signals and runs ownership-checked capture
 cleanup after the engine exits. Cleanup also works independently of the main
-binary and respects a live owner's lock. The configured `runtime.shutdown_timeout`
+binary and respects a live owner's lock. The engine's fixed 10-second shutdown timeout
 bounds graceful engine shutdown; procd's external 20-second limit can shorten a
-higher configured value. Cleanup after process exit has a separate bounded budget.
+higher value. Cleanup after process exit has a separate bounded budget.
 
 Interface hotplug events queue resync. The optional firewall script
 `/usr/share/spoofskipper/fw4-resync` can be used as a firewall4 script include;
