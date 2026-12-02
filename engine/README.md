@@ -334,21 +334,26 @@ TCP ports 80 and 443 and UDP port 443 for `ss-tcp1620`, and all ports for
 }
 ```
 
-Each rule takes a `rule_set` tag or array of tags, whose members must be plain
-`ip_cidr` lists. `outbound` names the outbound or selector to use and defaults
+Each rule takes a `rule_set` tag or array of tags, whose rules are `ip_cidr`
+with optional `network`, `port` and `port_range` (nothing is subtracted:
+private ranges in a set are captured too). `outbound` names the outbound or selector to use and defaults
 to `tun_outbound` in the shipped template; it is required with a custom
-builder. `match` is an optional array of `{network, port}` alternatives, where
-`network` is `tcp` or `udp` and `port` is an array of integer port numbers
-that requires a `network`. Omit `match` to capture all transports and ports.
+builder. `match` is an optional array of `{network, port, port_range}`
+alternatives, where `network` is `tcp` or `udp`, `port` is an integer or array
+of integers and `port_range` an array of `'first:last'` strings (ports without
+a `network` mean tcp and udp). A packet is captured when an alternative and a
+rule of the set both match. Omit `match` to capture all transports and ports.
 `exclude_source` lists addresses or prefixes that bypass the rule and go to
 `exclude_outbound` (default `direct`). The captured TUN is `capture.inbound`
 (default `tun`).
 
-The generated rules form one ordered block, source exclusions first, before the
-first terminal default rule whose only match is an optional inbound restriction
-covering the TUN. Put explicit routing exceptions before that fallback. Without
-such a rule, the block is appended to `route.rules` and `route.final` remains
-the fallback. Logical rules are not interpreted as fallbacks.
+The generated rules form one ordered block, source exclusions first, ahead of
+every terminal route rule: only leading `sniff`, `resolve` and `route-options`
+rules precede it, so the template's `hijack-dns`, `ip_is_private` and fallback
+rules and your `extra_route_rules` all follow it and cannot override a capture.
+Use `exclude_source` for exceptions. `route.final` remains the fallback. A
+saved generation in the pre-`capture: {kernel, rules}` format stays dormant
+until the migrated profile renders (see `docs-capture-migration.md`).
 
 Without a `kernel` block the Go engine only expands `capture` to sing-box route
 rules; host firewall and policy routing determine which traffic reaches the TUN.

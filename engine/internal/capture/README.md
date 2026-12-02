@@ -37,41 +37,57 @@ In the shipped Jsonnet template put this in `overrides(subscriptions)` as
 
 ## Rules
 
-- `rule_set`: one tag or an array of distinct tags. A set must be an inline
-  declaration or a local native source JSON file, and every rule in it must be
-  a plain `ip_cidr` list (IPv4 and IPv6 mixed is fine). Ports, networks,
-  domains, logical rules and inversion are rejected: express them in `match`.
-- `match`: a non-empty array of alternatives. `network` is `tcp` or `udp`;
-  `port` is a non-empty array of distinct integers from 1 to 65535 and needs
-  `network`. An entry cannot be empty. Without `match` every transport and port
-  matches, including ICMP.
+- `rule_set`: one tag or an array of distinct tags (a union). A set must be an
+  inline declaration or a local native source JSON file. Every rule in it is a
+  default rule of `ip_cidr` (IPv4 and IPv6 mixed is fine) with an optional
+  `network` (`tcp`/`udp`, string or list), `port` and `port_range`, which
+  sing-box ANDs (`port` and `port_range` are alternatives of one another).
+  Domains, other fields, logical rules and inversion are rejected.
+- `match`: a non-empty array of alternatives, each a non-empty object with
+  `network` (`tcp` or `udp`), `port` (integer or array of integers from 1 to
+  65535) and `port_range` (array of `'first:last'` strings, either end
+  optional). Ports without a `network` mean tcp and udp. Without `match` every
+  transport and port matches, including ICMP.
+- An entry is captured when some `match` alternative and some rule of the set
+  both match (sing-box semantics). The classifier compiles each set rule
+  group (rules sharing one transport restriction, destinations unioned) times
+  each alternative to the intersection of their transports; disjoint pairs
+  drop out.
 - `exclude_source`: addresses or prefixes whose traffic to this rule's
   destinations is not captured. They are routed to `exclude_outbound`
   (`direct`) by sing-box and are never steered by the classifier. IPv4 and IPv6
   are independent: an IPv4-only exclusion does not affect IPv6 packets.
 - `outbound` and `exclude_outbound` must name existing outbounds or endpoints.
 
-Private and special-purpose destinations (the ranges of the template's
-`ip_is_private` rule) are removed from the classifier's destinations: the
-template routes them directly before the capture block anyway.
+Nothing is subtracted from a set: whatever it lists, private and
+special-purpose ranges included, is captured in sing-box and in the
+classifier. Use `exclude_source` for exceptions. Exclusions apply to the set
+(with its own transport restrictions) regardless of `match`.
 
 ## Generated route rules
 
 All exclusion rules come first (rule order), then all capture rules (rule
-order), as one block before the first terminal default rule whose only match
-is an optional inbound restriction covering the TUN, or at the end of
-`route.rules` without such a rule. Other rules keep their order and
-`route.final` stays the fallback. A capture rule is a logical AND of the
-inbound, the transport alternatives (an OR when there are several) and the
-rule set, so a set can never contribute its own ports. The classifier uses the
-same order: exclusions return before any capture rule steers.
+order), as one block ahead of every terminal route rule. Only leading rules
+with non-terminal actions (`sniff`, `resolve`, `route-options`, `bypass`
+without an outbound) may precede it; the first rule with any other action
+(route/outbound, `bypass` with outbound, `reject`, `hijack-dns`) and
+everything after it follow the block, so no earlier rule can route captured
+traffic differently from what the classifier steers. An unknown action in
+`route.rules` fails `check`. `route.final` stays the fallback. A capture rule
+is a logical AND of the inbound, the transport alternatives (an OR when there
+are several) and the rule set, so a set cannot contribute transports of its
+own to the match scope. The classifier uses the same order: exclusions return
+before any capture rule steers.
 
 ## Removed forms
 
 These fail `check` with an error pointing at the new form, so a stale profile
 cannot silently change routing: the render-only `capture: [...]` list, the
 top-level `kernel_capture` host block, and `kernel_capture: true` annotations
-on native `route.rules`. See `docs-capture-migration.md` for the translation.
+on native `route.rules`. See `docs-capture-migration.md` for the translation. A durable saved
+generation in the old format is not started: recovery logs
+`saved_capture_format_removed` and stays dormant until the migrated profile
+has rendered and started, so migrate the profile together with the upgrade.
 
 ## Kernel block
 
@@ -99,9 +115,10 @@ inline set inputs have a 4 MiB per-set limit and an 8 MiB aggregate limit, at
 most 4096 rules per set and 16 nesting levels in the source JSON.
 
 `PreparedConfig.CapturePlan()` provides the read-only plan: the host settings,
-the TUN interface and the ordered rules. A rule holds the destination
-prefixes (the union of its sets), the excluded source prefixes and its
-transport alternatives. `Plan.Summary()` exposes digest and counts.
+the TUN interface and the ordered rules. A plan rule is one destination group
+of a capture rule: the destination prefixes, the excluded source prefixes, the
+set-side transport `Scope` (used by the exclusion) and the capture transport
+alternatives already intersected with it. `Plan.Summary()` exposes digest and counts.
 `Plan.Sources` holds the local tag, logical path and SHA-256 digest for
 generation management. `capture.Refresh` builds a new candidate using a
 caller-provided generation reader and leaves the old snapshot intact.

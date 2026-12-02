@@ -4,8 +4,17 @@ The `capture: [...]` list, the top-level `kernel_capture` host block and the
 `kernel_capture: true` route-rule annotations are replaced by a single
 `capture: {kernel, rules}` object. Old profiles now fail `spoofskipper check`
 with `capture: {kernel, rules} replaces ...` instead of silently routing
-differently. The general rule-projection planner is gone: the classifier is
-generated from the `rules` list only.
+differently. The general rule-projection planner is gone: sing-box route rules
+and the classifier are both generated from the `rules` list only.
+
+**Migrate the profile together with the engine upgrade.** A durable saved
+generation (`sing.json` / `sing.prev.json` in the state directory) written in
+the old annotated format is never started: recovery logs
+`saved_capture_format_removed`, keeps the file, and the service stays dormant
+(no core, no classifier) until a fresh render of the migrated profile has
+started. Deploy the new profile and the new image in the same step; an old
+profile with the new engine fails `check` and so never replaces the saved
+generation.
 
 ## Production example
 
@@ -55,7 +64,7 @@ capture: {
 extra_rule_sets: [ /* unchanged */ ],
 ```
 
-Remove `kernel_capture`, the four `extra_route_rules` entries and keep
+Remove `kernel_capture` and the four `extra_route_rules` entries; keep
 `extra_rule_sets` and `ctl install-source` unchanged (the tags and the
 digest/ready/status.capture protocol are the same). With the shipped template
 `outbound` may be omitted to use `tun_outbound`. `inbound` (default `tun`) moved
@@ -69,34 +78,45 @@ The engine generates, in this order (the same order the nft rules use):
    alternatives (an OR when there are several; omitted when `match` is) and the
    rule set, to `outbound`.
 
-That is the old four rules, with `action: "route"` added and `port: 443`
-spelled `port: [443]`. The nft classifier for the example is, per address
-family, `daddr @route-subnets saddr 192.0.2.9 return`, the same for telegram,
-then `daddr @route-subnets` + `tcp dport {80, 443}` / `udp dport 443` and
-`daddr @telegram-subnets tcp` steering marks.
+That is the old four rules with `action: "route"` added and `port: 443`
+spelled `port: [443]`. All of them are inserted as one block ahead of the
+first terminal route rule (see below). The nft classifier for the example is,
+per address family, `daddr @route-subnets saddr 192.0.2.9 return`, the same for
+telegram, then `daddr @route-subnets` + `tcp dport {80, 443}` /
+`udp dport 443` and `daddr @telegram-subnets tcp` steering marks.
 
-## Differences to check before deploying
+## Behavior differences to check before deploying
 
-- **Placement.** The block is inserted before the first terminal default rule
-  that only matches an inbound covering the TUN (the template's final
-  `{inbound: tun, outbound: tun_outbound}`), i.e. after the template's
-  sniff/DNS/`ip_is_private` rules and after any `extra_route_rules`. The old
-  entries sat wherever they were written in `extra_route_rules`. A rule of
-  yours placed earlier that matches TUN traffic to a captured destination now
-  wins in sing-box while the classifier still steers the packet, because the
-  classifier no longer models other route rules. Keep earlier custom rules
-  away from captured destinations.
-- **Rule sets must be plain `ip_cidr` lists** (what `ruleset from-cidrs`
-  emits). Sets carrying ports, networks, domains or logical rules were
-  accepted by the old planner and are now rejected; move those conditions into
-  `match`.
-- **Private destinations.** Private/special-purpose ranges are removed from
-  the classifier's destinations (the old planner dropped them through the
-  template's `ip_is_private` rule). A set that contains only such ranges fails
-  with "no public destination prefix".
-- **Transports** in `match` are `tcp` and `udp`; ICMP-specific matching is gone
-  (omit `match` to capture every transport, including ICMP).
-- **Ports** are integers; `port_range` strings are not supported.
-- `exclude_source` is a per-rule exemption for that rule's destinations
-  only, exactly like the old preceding direct rules. All exemptions precede all
-  captures.
+- **Placement (changed on purpose).** The block now precedes every terminal
+  route rule. Only leading `sniff`, `resolve`, `route-options` (and `bypass`
+  without outbound) rules may come before it; `hijack-dns`, route/outbound,
+  `reject` come after. In the shipped template that puts it after the sniff
+  rule and before `hijack-dns`, `ip_is_private -> direct`, `extra_route_rules`
+  and the TUN fallback. The old entries sat wherever they were written in
+  `extra_route_rules`, i.e. after `ip_is_private -> direct`. Consequently a
+  custom terminal rule of yours can no longer override a capture for a
+  destination the capture set lists: sing-box now always routes what the
+  classifier steers. Express exceptions with `exclude_source` or remove the
+  prefix from the set.
+- **No private-range subtraction.** The old planner removed private and
+  special-purpose destinations (`ip_is_private`) from what it steered, because
+  the template routed them directly first. That subtraction and the
+  "no public destination prefix" error are gone: whatever a set lists is
+  captured, in sing-box and nft alike. If `route-subnets` or `telegram-subnets`
+  contain 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, multicast or
+  link-local/ULA ranges, those are now captured; delete them from the sets
+  if that is unwanted.
+- **Rule sets** are inline or local native source JSON whose rules are default
+  rules of `ip_cidr` with optional `network`, `port` and `port_range`, with
+  sing-box semantics: a packet is captured when a `match` alternative and some
+  set rule both match. Domains, other fields, logical rules and `invert` are
+  rejected (the old planner's general expression support for set contents is
+  not restored). Exclusions use the set alone (any `match` is ignored), as the
+  old direct rules did.
+- **`match`** accepts `network` (`tcp` or `udp`), `port` (integer or array)
+  and `port_range` (`'first:last'`, either end optional). Ports without a
+  `network` mean tcp and udp. ICMP-specific matching is gone (omit `match` to
+  capture every transport, including ICMP).
+- `exclude_source` is a per-rule exemption for that rule's destinations only,
+  like the old preceding direct rules; all exemptions precede all captures.
+- Stale forms fail `check`; stale saved state is dormant (see top).
