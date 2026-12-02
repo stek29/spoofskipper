@@ -89,7 +89,7 @@ func TestFetchRedirectsStayOnOrigin(t *testing.T) {
 			case "/reject", "/rewrite":
 				wantChecks = 1
 			}
-			if text != wantText || err != wantErr || calls != wantCalls || checks != wantChecks {
+			if text != wantText || !errors.Is(err, wantErr) || calls != wantCalls || checks != wantChecks {
 				t.Fatalf("body match %t, error match %t, requests %d, redirect checks %d", text == wantText, err == wantErr, calls, checks)
 			}
 			checks = 0

@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/subs/links"
@@ -143,6 +144,9 @@ func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, 
 			if old := p.Snapshots[prefix]; old != nil {
 				fields["missing"] = false
 				fields["snapshot_age_seconds"] = unixSeconds(p.now()) - old.FetchedAt
+			}
+			if detail := errorDetail(err); detail != "" {
+				fields["detail"] = detail
 			}
 			p.Log("provider_refresh_failed", fields)
 		}
@@ -351,6 +355,18 @@ func errorKind(err error) string {
 		}
 	}
 	return fmt.Sprintf("%T", err)
+}
+
+// errorDetail is the log-only cause: the fetch detail, or the message of an
+// error that has no named kind (link and transform errors carry no secrets).
+func errorDetail(err error) string {
+	if detail := ErrorDetail(err); detail != "" {
+		return detail
+	}
+	if strings.HasPrefix(errorKind(err), "*") {
+		return err.Error()
+	}
+	return ""
 }
 
 // seconds converts intervals up to the largest float, clamping instead of
