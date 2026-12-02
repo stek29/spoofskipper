@@ -54,6 +54,7 @@ type Service struct {
 	options         Options
 	requests        chan string
 	installs        chan sourceInstall
+	rebenches       chan rebenchRequest
 	status          atomic.Value
 	shutdownTimeout atomic.Int64
 }
@@ -82,7 +83,7 @@ func New(options Options) (*Service, error) {
 	if options.Log == nil {
 		options.Log = func(string, map[string]any) {}
 	}
-	s := &Service{options: options, requests: make(chan string, 8), installs: make(chan sourceInstall)}
+	s := &Service{options: options, requests: make(chan string, 8), installs: make(chan sourceInstall), rebenches: make(chan rebenchRequest)}
 	s.status.Store(Status{CoreVersion: engine.Version()})
 	s.shutdownTimeout.Store(int64(seconds(settings.Defaults().ShutdownTimeout)))
 	return s, nil
@@ -152,6 +153,7 @@ func (s *Service) Run(parent context.Context) (runErr error) {
 	if err != nil {
 		return err
 	}
+	server.HandleRebench(s.Rebench)
 	defer server.Close()
 	tracker := &engine.TrafficTracker{}
 	coreCtx := engine.RuntimeContext(engine.WithBasePath(ctx, s.options.ConfigDir), s.options.Diagnostics)

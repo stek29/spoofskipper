@@ -15,6 +15,7 @@ SOCKET="$RUNTIME_DIR/manager.sock"
 
 extra_command "refresh" "Refresh provider subscriptions"
 extra_command "resync" "Request capture reconciliation"
+extra_command "rebench" "Invalidate measurements and re-probe [--provider NAME] [--selector NAME]"
 
 start_service() {
 	# The SDK calls start on upgrade, including when the service was stopped.
@@ -50,6 +51,11 @@ reload_service() {
 
 refresh() {
 	"$PROG" ctl refresh -socket "$SOCKET"
+}
+
+rebench() {
+	[ -S "$SOCKET" ] || return 0
+	"$PROG" ctl rebench -socket "$SOCKET" "$@"
 }
 
 resync() {

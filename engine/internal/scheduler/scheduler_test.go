@@ -50,6 +50,11 @@ func groupEntry(tag string, members ...any) map[string]any {
 
 func start(t *testing.T, core Core, client *fakeClient, cfg settings.Settings, entries ...map[string]any) (*Scheduler, map[string]policy.Key) {
 	t.Helper()
+	return startAt(t, "", core, client, cfg, entries...)
+}
+
+func startAt(t *testing.T, statePath string, core Core, client *fakeClient, cfg settings.Settings, entries ...map[string]any) (*Scheduler, map[string]policy.Key) {
+	t.Helper()
 	var outbounds []any
 	var candidates []policy.Candidate
 	keys := map[string]policy.Key{}
@@ -65,7 +70,7 @@ func start(t *testing.T, core Core, client *fakeClient, cfg settings.Settings, e
 		candidates = append(candidates, candidate)
 		keys[candidate.Key.Tag] = candidate.Key
 	}
-	s := New("", nil)
+	s := New(statePath, nil)
 	t.Cleanup(s.Close)
 	cfg.ProbesEnabled = true
 	if err := s.Configure(context.Background(), core, client, render.Config{"outbounds": outbounds}, candidates, cfg); err != nil {

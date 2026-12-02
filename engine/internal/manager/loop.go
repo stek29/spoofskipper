@@ -87,6 +87,8 @@ func (st *runState) run() error {
 		case <-st.captureEvents:
 			// Callbacks are postpublication and multiple tags can signal the same generation.
 			st.lifecycle.capture.next = time.Time{}
+		case req := <-st.s.rebenches:
+			st.onRebench(req)
 		case req := <-st.s.installs:
 			err = st.onInstall(req)
 		case event := <-events:

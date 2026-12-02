@@ -60,6 +60,11 @@ and their results appear in status and logs.
   fetching subscriptions. `SIGHUP` requests the same operation.
 - `spoofskipper ctl refresh` forces a subscription refresh. `SIGUSR1`
   requests the same operation.
+- `spoofskipper ctl rebench [--provider NAME] [--selector NAME]` discards
+  latency and throughput samples (in memory and in the checkpoint) for the
+  scope, default all, so candidates are probed again. Selections and live
+  connections stay; the current choice holds until new probes complete.
+  Unknown names are rejected.
 - `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
   in the `runtime` section enables the optional read-only HTTP dashboard.
   The page uses embedded Go HTML templates and a local stylesheet, with
