@@ -193,13 +193,13 @@ func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any
 	return output, metadata, nil
 }
 
-// ErrNoLinks and ErrEmptyProvider match the Python ValueErrors.
+// ErrNoLinks and ErrEmptyProvider report providers that yield no outbounds.
 var (
 	ErrNoLinks       = errors.New("no supported proxy links found in subscription")
 	ErrEmptyProvider = errors.New("empty provider")
 )
 
-// ParseBody is the part of parser.generate_output after the fetch: decode,
+// ParseBody is the part of a provider update after the fetch: decode,
 // extract and parse links, then transform tags and groups.
 func ParseBody(body string, options transform.Options, log Logger) (Output, error) {
 	decoded := links.DecodeBody(body)
@@ -353,8 +353,8 @@ func errorKind(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
-// seconds converts like Python's float arithmetic would allow: intervals up to
-// the largest float are valid there, so clamp instead of overflowing.
+// seconds converts intervals up to the largest float, clamping instead of
+// overflowing.
 func seconds(value float64) time.Duration {
 	if value*float64(time.Second) >= float64(math.MaxInt64) {
 		return time.Duration(math.MaxInt64)

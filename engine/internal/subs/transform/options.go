@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package transform renames, filters and groups parsed outbounds and applies
-// outbound settings, like the Python manager's parser.py does for well-formed
-// configs. Errors never carry header names, values or other private input.
+// outbound settings. Errors never carry header names, values or other private input.
 package transform
 
 import (

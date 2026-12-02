@@ -274,15 +274,13 @@ decoder refuses because the pinned core does not support them. Providers exclude
 xHTTP by default. The decoder also refuses links with certificate hashes
 (`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
 hashes. REALITY links requesting `pqv` verification are also refused because
-the embedded core cannot perform that server identity check. Well-formed link
-tags stay compatible with Python while
-outbound JSON can differ. The provider log records only warning counts.
+the embedded core cannot perform that server identity check. The provider log records only warning counts.
 HTTP links with paths are treated as web pages, including paths containing
 `@`; URL userinfo must encode reserved characters. Fallback transport options
 are checked against their final type, and concrete Hysteria fallback ports are
 normalized to the runtime's singleton-range format.
 Regexes use Go's
-`regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
+`regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode; `\b`,
 lookarounds and backreferences are not supported. Templates support `{field}`
 only. Standalone `subs` commands fetch directly using the host's default
 routing.
@@ -376,52 +374,6 @@ docker build -t spoofskipper-engine:local .
 docker run --rm --network none spoofskipper-engine:local version
 ```
 
-## Migrate a legacy Go configuration
-
-Use the previous Go image with its matching legacy configuration and the
-published v1 candidate image. Start with quiesced config and state copies
-that include the saved provider snapshots. Migration needs the shipped
-legacy template from commit `06bc3a6` and matching inputs.
-
-From the repository root, stage the migration with two locally available
-images and a new output directory outside any Git checkout.
-
-```sh
-python3 scripts/migrate-engine-config.py \
-  --legacy-image "$LEGACY_ENGINE_IMAGE" \
-  --candidate-image "$CANDIDATE_ENGINE_IMAGE" \
-  --config-dir "$LEGACY_CONFIG_COPY" \
-  --state-dir "$LEGACY_STATE_COPY" \
-  --output-dir "$MIGRATION_OUTPUT"
-```
-
-The tool copies both inputs to owner-only `backup/` and checks a private
-staging tree. Both images run with networking disabled and read-only mounts.
-The tool converts the legacy provider and manager metadata, preserves supported
-private Jsonnet expressions as an optional site override, compares metadata
-and native renders, then runs the v1 managed `check`. The final `candidate/`
-appears on success. A failed validation retains the backup, reports only the
-failure stage and leaves the source files untouched. Run a retry with a new
-output directory. Two local executables can be used via `--legacy-binary` and
-`--candidate-binary` when assets resolve on the host. Use the image mode for
-configurations with absolute container paths.
-
-The tool preserves provider order and prefixes, headers and transforms. It
-omits legacy optional values that used null to select their default, and
-drops the obsolete `probe_port` and `clash_api_port` manager settings.
-Supported legacy snapshot imports and direct subscription extvar references
-in the site's override become explicit builder input. The tool rejects
-unsupported fields, imports outside the staged tree, and helpers that still
-require legacy subscription injection. Keep site overrides private until
-their contents are reviewed for publication.
-
-For cutover, keep the backup and legacy image available. Activate the
-published v1 image with the validated configuration, using its matching
-state copy. Verify DNS, capture, actual egress through representative
-selectors and restart recovery. Roll back by restoring the prior image with
-its matching configuration and state. A Python manager deployment also
-requires its saved image digest and deployment definition.
-
 ## Build and test
 
 ```sh
@@ -436,8 +388,7 @@ them. `with_gvisor` is needed by the WireGuard (WARP) endpoint.
 
 The Go tests cover rendering the shipped Jsonnet template from synthetic
 saved provider snapshots and parsing a subscription body from stdin. These
-tests run offline with no private configuration. From the repository root,
-run `python3 scripts/test_migrate_engine_config.py` for the migration tests.
+tests run offline with no private configuration.
 
 ## Native OpenWrt package
 

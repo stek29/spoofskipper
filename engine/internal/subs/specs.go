@@ -59,7 +59,7 @@ func ParseConfig(raw map[string]any) (Config, error) {
 		}
 		spec := Spec{Raw: entry}
 		if value, present := entry["refresh_seconds"]; present {
-			// Python accepts int or float, but not bool, in (0, max float].
+			// Accept int or float, but not bool, in (0, max float].
 			number, ok := value.(json.Number)
 			seconds, err := number.Float64()
 			if !ok || err != nil || !(seconds > 0) || math.IsInf(seconds, 0) {
