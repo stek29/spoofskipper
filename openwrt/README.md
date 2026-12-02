@@ -59,9 +59,9 @@ provenance so an older cached index still refers to available package bytes.
 download is needed. The package pins the upstream `gh-pages` build
 `255466981cc24030151d27abb395b2b8e0ec7cc1` (deployed from master commit
 `f5c9009b2bb3af536be6f6c0cf9e91d96c95210c`, five commits after v0.8.0) and
-verifies its SHA-256 at build time. The MetaCubeX fork carries no license file;
-the package ships the MIT license of upstream haishanh/yacd, pinned by URL and
-checksum, with a notice saying so. The package does not enable the Clash
+verifies its SHA-256 at build time. The MetaCubeX fork has no license file but declares MIT in package.json;
+the package ships the MIT license of upstream haishanh/yacd (pinned by URL and
+checksum) and the notices of the npm packages compiled into the bundle. The package does not enable the Clash
 controller, open a listener, or alter existing configuration. In the native
 sing-box configuration returned by your builder, set:
 

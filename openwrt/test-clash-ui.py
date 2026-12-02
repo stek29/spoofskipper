@@ -55,6 +55,8 @@ class StageClashUI(unittest.TestCase):
         self.assertIn(script["PAGES_COMMIT"], notice)
         self.assertIn(script["SOURCE_COMMIT"], notice)
         self.assertIn("no license file", notice)
+        self.assertIn('"license": "MIT"', notice)
+        self.assertTrue((licenses / "clash-ui-npm-notices.md").read_text().startswith("# Third-party npm"))
         self.assertIn(script["UPSTREAM_COMMIT"], notice)
         self.assertEqual((licenses / "LICENSE").read_text(), "license fixture\n")
 

@@ -17,6 +17,7 @@ ARCHIVE_URL = f"https://github.com/MetaCubeX/Yacd-meta/archive/{PAGES_COMMIT}.zi
 ARCHIVE_SHA256 = "3e79c2ab392ddf12f83cc6ad5f30c4642085cea8d357962465c9e11f636a2fbf"
 ARCHIVE_ROOT = f"Yacd-meta-{PAGES_COMMIT}"
 NOTICE = "THIRD_PARTY_NOTICES.md"
+NPM_NOTICES = Path(__file__).with_name("clash-ui-npm-notices.md")
 UPSTREAM_COMMIT = "d37a1ffa992d45560fcdfb008a2a6a5b76062654"
 LICENSES = (
     (
@@ -38,9 +39,12 @@ empty: https://github.com/MetaCubeX/Yacd-meta
 
 - gh-pages build commit: {PAGES_COMMIT}
 - deployed from master commit: {SOURCE_COMMIT} (5 commits after v0.8.0)
-- The MetaCubeX/Yacd-meta repository carries no license file of its own. It is a
-  fork of haishanh/yacd, which is MIT licensed; that license (LICENSE, pinned to
-  haishanh/yacd commit {UPSTREAM_COMMIT}) is included here.
+- The MetaCubeX/Yacd-meta repository has no license file. Its package.json at
+  the source commit declares "license": "MIT" (author MetaCubeX). It is a fork
+  of haishanh/yacd, whose MIT license (LICENSE, pinned to haishanh/yacd commit
+  {UPSTREAM_COMMIT}) is included here as the upstream license text.
+- The minified bundle compiles in third-party npm packages (React, Chart.js and
+  others); their notices are in clash-ui-npm-notices.md.
 - The dashboard bundles color-emoji fonts (twemoji*.woff2); the Mozilla
   twemoji-colr license is included as Twemoji-Mozilla-LICENSE.md.
 """
@@ -103,6 +107,7 @@ def stage(destination):
         for name, _, _ in LICENSES:
             shutil.copyfile(temporary / name, licenses / name)
         (licenses / NOTICE).write_text(NOTICE_TEXT)
+        shutil.copyfile(NPM_NOTICES, licenses / NPM_NOTICES.name)
 
 
 if __name__ == "__main__":
