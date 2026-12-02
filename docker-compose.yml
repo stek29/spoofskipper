@@ -38,16 +38,3 @@ services:
       - NET_RAW
     volumes:
       - ./config:/config:ro
-
-  sing-tun:
-    image: ghcr.io/stek29/spoofskipper/engine:${ENGINE_IMAGE_TAG:?ENGINE_IMAGE_TAG is required}
-    volumes:
-      - ./config/sing:/config:ro
-      - ./data:/data:rw
-    command: ['serve']
-    stop_grace_period: 15s
-    restart: always
-    privileged: true
-    cap_add:
-      - NET_ADMIN
-      - NET_RAW

@@ -9,15 +9,6 @@ services:
     deploy:
       replicas: 0
 
-  .engine:
-    image: ghcr.io/stek29/spoofskipper/engine:${ENGINE_IMAGE_TAG:?ENGINE_IMAGE_TAG is required}
-    build:
-      context: ./engine
-      args:
-        BASE_VER: $REVISION_ALPINE_IMAGE
-    deploy:
-      replicas: 0
-
   .unbound:
     image: ghcr.io/stek29/spoofskipper/unbound:$REVISION_UNBOUND-$REVISION_ALPINE_IMAGE-$VERSION_UNBOUND
     build:
