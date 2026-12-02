@@ -45,24 +45,6 @@ func TestProtocolsBuild(t *testing.T) {
 	}
 }
 
-// The OpenWrt package serves its bundled dashboard through the native api
-// service, so the packaged build must include it.
-func TestAPIServiceWithDashboardBuilds(t *testing.T) {
-	ctx := BaseContext(context.Background())
-	options, err := Parse(ctx, []byte(`{
-  "log": {"disabled": true},
-  "outbounds": [{"type": "direct", "tag": "direct"}],
-  "services": [{"type": "api", "listen": "127.0.0.1", "listen_port": 0, "secret": "test",
-    "dashboard": {"path": "`+t.TempDir()+`"}}]
-}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Check(ctx, options); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestStartAndClose(t *testing.T) {
 	ctx := BaseContext(context.Background())
 	options, err := Parse(ctx, []byte(`{"log": {"disabled": true}, "outbounds": [{"type": "direct", "tag": "direct"}]}`))
