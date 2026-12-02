@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/capture"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/nfnl"
 	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/rtnl"
 	"golang.org/x/sys/unix"
 )
 
@@ -101,18 +103,6 @@ func TestPacketPath(t *testing.T) {
 	p := &capture.Plan{Interface: "testtun", Digest: "first", Host: capture.Host{IngressInterfaces: []string{"lan"}, Output: true, Mark: 256, Mask: 0xf00, BypassMark: 0x10000, Table: 7013, Priority: 1300}, Rules: []capture.Rule{first, alt("198.51.100.0/24", "tcp", 12345, 12345), alt("2001:db8:77::/64", "udp", 15000, 15000)}}
 	socket := filepath.Join(t.TempDir(), "sock")
 	b := New(socket)
-	// Emit diagnostic stderr only on synthetic fixtures.
-	b.owner.Command = func(ctx context.Context, s, name string, args ...string) ([]byte, error) {
-		c := exec.CommandContext(ctx, name, args...)
-		c.Stdin = strings.NewReader(s)
-		var diag strings.Builder
-		c.Stderr = &diag
-		raw, err := c.Output()
-		if err != nil {
-			t.Logf("%s %v: %s", name, args, diag.String())
-		}
-		return raw, err
-	}
 	if err := b.Sync(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -211,21 +201,23 @@ else: s.connect_ex((dst,int(port)))`
 		t.Fatal(err)
 	}
 	packet("lanns", "192.0.2.5", "10002", "udp", "-", 0, true)
-	old := b.owner.Command
+	old := b.owner.Kernel
+	hk := &hookKernel{Kernel: old}
+	b.owner.Kernel = hk
 	changed := *p
 	changed.Digest = "second"
 	changed.Rules = []capture.Rule{alt("203.0.113.0/24", "udp", 17000, 17000)}
-	b.owner.Command = func(c context.Context, input, name string, args ...string) ([]byte, error) {
-		if strings.Contains(input, "create table") {
-			return nil, errors.New("injected generation failure")
+	hk.apply = func(c context.Context, ops []nfnl.Op, commit bool) error {
+		if commit && has(ops, nfnl.NewTable, "") {
+			return errors.New("injected generation failure")
 		}
-		return old(c, input, name, args...)
+		return old.Apply(c, ops, commit)
 	}
 	if err := b.Sync(ctx, &changed); err == nil {
 		t.Fatal("expected install error")
 	}
 	packet("lanns", "192.0.2.5", "10002", "udp", "-", 0, true)
-	b.owner.Command = old
+	hk.apply, hk.swallowDeletes = nil, false
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
 	}
@@ -251,17 +243,17 @@ else: s.connect_ex((dst,int(port)))`
 		manyRules.Rules = append(manyRules.Rules, alt(prefix, "udp", 10000, 10005))
 	}
 	dropped := false
-	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-		if !dropped && strings.HasPrefix(input, "flush chain inet") && strings.Count(input, "add rule ") > 50 {
+	hk.apply = func(ctx context.Context, ops []nfnl.Op, commit bool) error {
+		if !dropped && commit && count(ops, nfnl.NewRule) > 0 {
 			dropped = true
-			return []byte(`{"nftables":[]}`), nil
+			return nil // acknowledged but never applied
 		}
-		return old(ctx, input, name, args...)
+		return old.Apply(ctx, ops, commit)
 	}
 	if err := b.Sync(ctx, &manyRules); err == nil || !dropped {
-		t.Fatal("incomplete ordered rule batch accepted")
+		t.Fatalf("incomplete ordered rule batch accepted: err=%v dropped=%v", err, dropped)
 	}
-	b.owner.Command = old
+	hk.apply, hk.swallowDeletes = nil, false
 	if b.Active() != changed.Digest {
 		t.Fatal("lost prior active classifier")
 	}
@@ -294,17 +286,17 @@ else: s.connect_ex((dst,int(port)))`
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-		data, err := old(ctx, input, name, args...)
-		if err == nil && name == "nft" && slices.Contains(args, "-f") && strings.Contains(input, "type filter hook prerouting") {
+	hk.apply = func(ctx context.Context, ops []nfnl.Op, commit bool) error {
+		err := old.Apply(ctx, ops, commit)
+		if err == nil && commit && hooked(ops) {
 			ip("-6 rule del pref 1300")
 		}
-		return data, err
+		return err
 	}
 	if err := publish(); err == nil || b.Active() != "" {
 		t.Fatal("post-switch policy loss reported convergence")
 	}
-	b.owner.Command = old
+	hk.apply, hk.swallowDeletes = nil, false
 	if err := b.Sync(ctx, &changed); err != nil {
 		t.Fatal(err)
 	}
@@ -324,16 +316,16 @@ else: s.connect_ex((dst,int(port)))`
 			slot = "b"
 		}
 		damaged := false
-		b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-			data, err := old(ctx, input, name, args...)
-			if err == nil && name == "nft" && slices.Contains(args, "-f") && strings.Contains(input, "type filter hook prerouting") {
+		hk.apply = func(ctx context.Context, ops []nfnl.Op, commit bool) error {
+			err := old.Apply(ctx, ops, commit)
+			if err == nil && commit && hooked(ops) {
 				cmd("nft", "flush", "chain", "inet", b.owner.Lease().TableName(slot), tc.damage)
 				damaged = true
 			}
-			return data, err
+			return err
 		}
 		err = publish()
-		b.owner.Command = old
+		hk.apply, hk.swallowDeletes = nil, false
 		if !damaged || err == nil || b.Active() != "" {
 			t.Fatalf("post-switch damage to %s accepted: %v", tc.damage, err)
 		}
@@ -359,14 +351,14 @@ else: s.connect_ex((dst,int(port)))`
 	large.Rules = []capture.Rule{many}
 	large.Digest = "large"
 	fills := 0
-	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-		if slices.Contains(args, "-f") && !slices.Contains(args, "-c") && strings.Contains(input, "add element") && strings.Contains(input, " s1 {") {
+	hk.apply = func(ctx context.Context, ops []nfnl.Op, commit bool) error {
+		if commit && has(ops, nfnl.NewSetElem, "s1") {
 			fills++
 			if fills == 2 {
-				return nil, errors.New("injected partial fill")
+				return errors.New("injected partial fill")
 			}
 		}
-		return old(ctx, input, name, args...)
+		return old.Apply(ctx, ops, commit)
 	}
 	if err := b.Sync(ctx, &large); err == nil || fills != 2 {
 		t.Fatalf("failed to exercise staged fill: %v", err)
@@ -374,20 +366,20 @@ else: s.connect_ex((dst,int(port)))`
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
 	packet("lanns", "192.0.2.128", "10002", "udp", "-", 0, false)
 	fills = 0
-	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-		if slices.Contains(args, "-f") && !slices.Contains(args, "-c") && strings.Contains(input, "add element") && strings.Contains(input, " s1 {") {
+	hk.apply = func(ctx context.Context, ops []nfnl.Op, commit bool) error {
+		if commit && has(ops, nfnl.NewSetElem, "s1") {
 			fills++
 			if fills == 2 {
-				return nil, nil
+				return nil // acknowledged but never applied
 			}
 		}
-		return old(ctx, input, name, args...)
+		return old.Apply(ctx, ops, commit)
 	}
 	if err := b.Sync(ctx, &large); err == nil {
 		t.Fatal("incomplete staged set was accepted")
 	}
 	packet("lanns", "203.0.113.5", "17000", "udp", "-", 0, true)
-	b.owner.Command = old
+	hk.apply, hk.swallowDeletes = nil, false
 	if err := b.Sync(ctx, &large); err != nil {
 		t.Fatal(err)
 	}
@@ -434,20 +426,65 @@ else: s.connect_ex((dst,int(port)))`
 		t.Fatal(got)
 	}
 	ip("-4 rule del pref 1300 fwmark 0x100/0xf00 iif lo table 7013 protocol 242")
-	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-		if name == "ip" && slices.Contains(args, "del") {
-			return nil, nil
-		}
-		return old(ctx, input, name, args...)
-	}
+	hk.apply = nil
+	hk.swallowDeletes = true
 	if err := b.Close(ctx); err == nil {
 		t.Fatal("unverified cleanup removed lease")
 	}
-	b.owner.Command = old
+	hk.apply, hk.swallowDeletes = nil, false
 	if err := b.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := cmd("ip", "route", "show", "table", "7013"); !strings.Contains(got, "198.51.100.42") || strings.Contains(got, "default") {
 		t.Fatal(got)
 	}
+}
+
+// hookKernel wraps the real netlink kernel so tests can fail or lose a
+// transaction at a precise point.
+type hookKernel struct {
+	recovery.Kernel
+	apply          func(context.Context, []nfnl.Op, bool) error
+	swallowDeletes bool
+}
+
+func (k *hookKernel) Apply(ctx context.Context, ops []nfnl.Op, commit bool) error {
+	if k.apply != nil {
+		return k.apply(ctx, ops, commit)
+	}
+	return k.Kernel.Apply(ctx, ops, commit)
+}
+
+func (k *hookKernel) ChangeRule(ctx context.Context, f byte, add bool, l recovery.Lease) error {
+	if !add && k.swallowDeletes {
+		return nil
+	}
+	return k.Kernel.ChangeRule(ctx, f, add, l)
+}
+
+func (k *hookKernel) ChangeRoute(ctx context.Context, f byte, add bool, l recovery.Lease, ifindex int) error {
+	if !add && k.swallowDeletes {
+		return nil
+	}
+	return k.Kernel.ChangeRoute(ctx, f, add, l, ifindex)
+}
+
+var _ = rtnl.AFInet
+
+func has(ops []nfnl.Op, typ uint16, object string) bool {
+	return slices.ContainsFunc(ops, func(o nfnl.Op) bool { return o.Type == typ && (object == "" || o.Object == object) })
+}
+
+func count(ops []nfnl.Op, typ uint16) int {
+	n := 0
+	for _, o := range ops {
+		if o.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func hooked(ops []nfnl.Op) bool {
+	return slices.ContainsFunc(ops, func(o nfnl.Op) bool { return o.Type == nfnl.NewChain && o.Hooked })
 }

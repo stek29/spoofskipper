@@ -6,12 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/stek29/spoofskipper/engine/internal/capture"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/nfnl"
 	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/recovery"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/rtnl"
 )
 
 type Backend struct {
@@ -39,34 +39,20 @@ func (b *Backend) Recover(ctx context.Context) error {
 	return nil
 }
 
-func (b *Backend) digest(ctx context.Context, name string) ([32]byte, error) {
-	raw, err := b.owner.Command(ctx, "", "nft", "-s", "-n", "-j", "list", "table", "inet", name)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	return inventoryDigest(raw, true)
-}
-
 // BeforeCore rejects reuse of a pre-existing TUN. After core startup the
 // backend binds the first attached link index and refuses a replacement.
 func (b *Backend) BeforeCore(ctx context.Context, p *capture.Plan) error {
-	raw, err := b.owner.Command(ctx, "", "ip", "-j", "link", "show")
+	_, err := b.owner.Kernel.Link(ctx, p.Interface)
+	if errors.Is(err, rtnl.ErrNoDevice) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	var links []struct{ Ifname string }
-	if json.Unmarshal(raw, &links) != nil {
-		return errors.New("invalid interface inventory")
-	}
-	for _, link := range links {
-		if link.Ifname == p.Interface {
-			return errors.New("capture TUN interface already exists")
-		}
-	}
-	return nil
+	return errors.New("capture TUN interface already exists")
 }
 
-// Remove steering immediately on observed path loss. If nft itself is
+// Remove steering immediately on observed path loss. If netlink itself is
 // unavailable the independent per-family lease expires in the kernel.
 func (b *Backend) disarm(ctx context.Context, cause error) error {
 	if b.slot == "" {
@@ -74,7 +60,7 @@ func (b *Backend) disarm(ctx context.Context, cause error) error {
 	}
 	name := b.owner.Lease().TableName(b.slot)
 	b.active = ""
-	return errors.Join(cause, b.owner.Transaction(ctx, fmt.Sprintf("flush chain inet %s owner_%s\nflush set inet %s lease\n", name, b.owner.Lease().Token, name)))
+	return errors.Join(cause, b.owner.Transaction(ctx, nfnl.FlushChain(name, "owner_"+b.owner.Lease().Token), nfnl.FlushSet(name, "lease")))
 }
 
 func newLeaseToken() (string, error) {
@@ -119,33 +105,24 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		b.active = ""
 	}
 	if live {
-		digest, err := b.digest(ctx, active.Name)
+		inv, err := nfnl.Read(ctx, active.Name)
 		if err != nil {
 			return nil, err
 		}
+		digest := inventoryDigest(inv)
 		if digest != b.fingerprint {
 			b.active = ""
 		}
 		if digest == b.fingerprint {
-			raw, err := b.owner.Command(ctx, "", "nft", "-j", "list", "counter", "inet", active.Name, "captured")
-			if err != nil {
-				return nil, err
-			}
-			var stats struct {
-				Nftables []struct{ Counter *struct{ Packets uint64 } }
-			}
-			if json.Unmarshal(raw, &stats) != nil {
+			packets, ok := counterPackets(inv)
+			if !ok {
 				return nil, errors.New("invalid capture counter")
 			}
-			for _, obj := range stats.Nftables {
-				if obj.Counter != nil {
-					b.Packets = obj.Counter.Packets
-				}
-			}
+			b.Packets = packets
 
 			// Keep serving the last good classifier during a failed source update.
-			renew := fmt.Sprintf("flush chain inet %s owner_%s\nflush set inet %s lease\nadd element inet %s lease { ipv4, ipv6 }\n", active.Name, l.Token, active.Name, active.Name)
-			if err := b.owner.Transaction(ctx, renew); err != nil {
+			renew := []nfnl.Op{nfnl.FlushChain(active.Name, "owner_"+l.Token), nfnl.FlushSet(active.Name, "lease"), nfnl.AddElems(active.Name, "lease", leaseElems())}
+			if err := b.owner.Transaction(ctx, renew...); err != nil {
 				return nil, err
 			}
 			if p.Digest == b.active {
@@ -158,37 +135,43 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		slot = "b"
 	}
 	name := l.TableName(slot)
-	prog, switchHooks, err := build(p, name, l.Token)
+	prog, hook, err := build(p, name, l.Token)
 	if err != nil {
 		return nil, err
 	}
 	if leftover, ok := slots[slot]; ok {
-		// nft can cache a removed table's interval elements when the same
-		// name is recreated within one transaction. This slot is unreachable.
+		// This slot is unreachable. Remove it before recreating the same name.
 		if err = b.owner.Transaction(ctx, recovery.RemoveTable(leftover)); err != nil {
 			return nil, err
 		}
 	}
+	final := hook
 	if live {
-		switchHooks += recovery.RemoveTable(active)
+		final = append(final, recovery.RemoveTable(active))
 	}
-	if len(prog.batches) == 1 && len(prog.batches[0])+len(switchHooks) <= batchSize {
-		switchHooks = prog.batches[0] + switchHooks
+	var switchOps []nfnl.Op
+	size := 0
+	for _, o := range final {
+		size += o.Size()
+	}
+	if len(prog.batches) == 1 && batchBytes(prog.batches[0])+size <= batchSize {
+		switchOps = append(append(switchOps, prog.batches[0]...), final...)
 	} else {
-		for i, s := range prog.batches {
+		for i, ops := range prog.batches {
 			if i > 0 {
-				s = fmt.Sprintf("flush chain inet %s owner_%s\n", name, l.Token) + s
+				ops = append([]nfnl.Op{nfnl.FlushChain(name, "owner_"+l.Token)}, ops...)
 			}
-			if err = b.stageBatch(ctx, prog, s); err != nil {
+			if err = b.owner.Transaction(ctx, ops...); err != nil {
 				return nil, err
 			}
 		}
 		if err := b.verifyStage(ctx, prog); err != nil {
 			return nil, err
 		}
-		switchHooks = fmt.Sprintf("flush chain inet %s owner_%s\n", name, l.Token) + switchHooks
+		switchOps = append([]nfnl.Op{nfnl.FlushChain(name, "owner_"+l.Token)}, final...)
 	}
-	if _, err = b.owner.Command(ctx, switchHooks, "nft", "-c", "-f", "-"); err != nil {
+	// Ask the kernel to validate the switch without committing it.
+	if err = b.owner.Kernel.Apply(ctx, switchOps, false); err != nil {
 		return nil, err
 	}
 	return func() error {
@@ -198,20 +181,15 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		if prog.verified != ([32]byte{}) {
 			// The manager can journal and publish native matchers after Stage.
 			// Reject staging objects that changed in that interval.
-			inventory, err := b.stageInventory(ctx, prog)
+			inv, err := nfnl.Read(ctx, name)
 			if err != nil {
 				return err
 			}
-			digest, err := inventoryDigest(inventory, false)
-			if err != nil {
-				return err
-			}
-			if digest != prog.verified {
+			if inventoryDigest(inv) != prog.verified {
 				return errors.New("staged classifier changed before publication")
 			}
 		}
-		echo, err := b.owner.Command(ctx, switchHooks, "nft", "-f", "-", "-e", "-s", "-n", "-j")
-		if err != nil {
+		if err := b.owner.Transaction(ctx, switchOps...); err != nil {
 			return err
 		}
 		b.slot, b.active = slot, ""
@@ -219,23 +197,28 @@ func (b *Backend) Stage(ctx context.Context, p *capture.Plan) (func() error, err
 		if err := b.readyPath(ctx); err != nil {
 			return err
 		}
-		if err = prog.recordEcho(echo, true); err != nil {
-			return b.disarm(ctx, err)
-		}
-		observed, err := b.stageInventory(ctx, prog)
+		observed, err := nfnl.Read(ctx, name)
 		if err != nil {
 			return b.disarm(ctx, err)
 		}
-		if err = prog.verifyInventory(observed, true); err != nil {
+		if err = prog.verify(observed, true); err != nil {
 			return b.disarm(ctx, err)
 		}
-		fingerprint, err := inventoryDigest(observed, true)
-		if err != nil {
-			return b.disarm(ctx, err)
-		}
-		b.active, b.fingerprint = p.Digest, fingerprint
+		b.active, b.fingerprint = p.Digest, inventoryDigest(observed)
 		return nil
 	}, nil
+}
+
+func (b *Backend) verifyStage(ctx context.Context, p *program) error {
+	inv, err := nfnl.Read(ctx, p.table)
+	if err != nil {
+		return err
+	}
+	if err := p.verify(inv, false); err != nil {
+		return err
+	}
+	p.verified = inventoryDigest(inv)
+	return nil
 }
 
 func (b *Backend) Sync(ctx context.Context, p *capture.Plan) error {

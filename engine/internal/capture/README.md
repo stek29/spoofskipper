@@ -131,9 +131,13 @@ mark bits that do not overlap other routing/firewall services. The manager requi
 `runtime.egress.mode: 'system'` and equal egress/capture bypass marks. It rejects
 incompatible saved state and requires a restart to change the egress policy.
 
-The runtime needs `/dev/net/tun`, network administration privileges, `nft` with
-JSON inventory support and iproute2's `ip` with JSON/detailed rule and route output.
-OpenWrt's `ip-tiny` and `ip-full` both provide the required operations.
+The runtime needs `/dev/net/tun`, network administration privileges and a kernel
+with nf_tables (inet family, meta, payload, bitwise, lookup, counter, named
+objects, interval and timeout sets). It talks to nf_tables and rtnetlink directly:
+no `nft` or `ip` executable is run, and none needs to be installed. Every
+transaction is one atomic nf_tables batch. The pre-switch validation that `nft -c`
+used to provide is the same batch submitted without its end marker, which the
+kernel validates in full and then aborts without applying anything.
 It requires an unused TUN name, binds the created interface by index, and installs
 IPv4/IPv6 rules and defaults only in the configured table/priority. It refuses
 foreign ownership collisions. Existing routing rules at earlier priorities still
@@ -143,7 +147,7 @@ The engine owns two `inet sscap_<table>_{a,b}` table slots. Prerouting and optio
 output hooks run at priority -99, after standard destination NAT. Other mark bits
 are preserved. Destination and port sets are declared once per table and shared
 by the rules that use them. Large sets fill an unreachable slot and are read
-back before one nft transaction switches hooks. The engine does not rewrite
+back before one nf_tables transaction switches hooks. The engine does not rewrite
 `inet fw4`, reload the firewall, or enable output capture implicitly.
 
 Audits run every 15 seconds; failed reconciles retry after 1 to 10 seconds.

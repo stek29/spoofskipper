@@ -95,9 +95,9 @@ requiring that separate API service. The cleanup executable links only the
 shared kernel-state recovery code, not the manager's configuration and capture
 compilers.
 
-Runtime dependencies are `ca-bundle`, `ip`, `kmod-tun`, and `nftables-json`.
-The virtual `ip` dependency accepts OpenWrt's `ip-tiny` or `ip-full`; an existing
-`ip-tiny` installation does not need to be replaced.
+Runtime dependencies are `ca-bundle`, `kmod-tun`, and `kmod-nft-core`. Capture
+programs nf_tables and policy routing over netlink, so neither the `nft` nor the
+`ip` executable (nor `nftables-json`) is required on the router.
 The SDK records these dependencies without rebuilding the kernel feed. Check
 kernel/package compatibility and enough space for installed files, dependencies,
 state, upgrade staging and rollback before installation. Compressed APK size is
