@@ -95,16 +95,21 @@ func runService(ctx context.Context, run func(context.Context) error, shutdownTi
 
 func cmdCtl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("ctl requires reload, refresh or status")
+		return errors.New("ctl requires reload, refresh, rebench or status")
 	}
 	command := args[0]
-	if command != "reload" && command != "refresh" && command != "status" {
+	if command != "reload" && command != "refresh" && command != "status" && command != "rebench" {
 		return errors.New("unknown control command")
 	}
 	f := flag.NewFlagSet("ctl", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	dir := f.String("state-dir", "/data", "manager state directory")
 	socket := f.String("socket", "", "control socket")
+	var provider, selector string
+	if command == "rebench" {
+		f.StringVar(&provider, "provider", "", "limit to one provider (default all)")
+		f.StringVar(&selector, "selector", "", "limit to one selector's candidates (default all)")
+	}
 	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
 		return errors.New("invalid ctl flags")
 	}
@@ -113,7 +118,13 @@ func cmdCtl(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	response, err := control.Send(ctx, *socket, command)
+	var response json.RawMessage
+	var err error
+	if command == "rebench" {
+		response, err = control.Rebench(ctx, *socket, provider, selector)
+	} else {
+		response, err = control.Send(ctx, *socket, command)
+	}
 	if err != nil {
 		return err
 	}

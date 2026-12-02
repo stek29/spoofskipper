@@ -163,9 +163,11 @@ reach the ordinary WAN fixture without the TUN.
 ## Service controls
 
 The procd service provides `start`, `stop`, `restart`, `reload`, `refresh`, and
-`resync`. Reload requests a configuration reload, refresh requests provider
-refresh, and resync queues a kernel capture audit. Detailed state is available
-through:
+`resync`, and `rebench`. Reload requests a configuration reload, refresh
+requests provider refresh, resync queues a kernel capture audit, and rebench
+invalidates latency and throughput measurements so everything is probed again
+(see [Re-benchmarking after WAN changes](#re-benchmarking-after-wan-changes)).
+Detailed state is available through:
 
 ```sh
 spoofskipper ctl status -socket /var/run/spoofskipper/manager.sock
@@ -184,6 +186,43 @@ Interface hotplug events queue resync. The optional firewall script
 `/usr/share/spoofskipper/fw4-resync` can be used as a firewall4 script include;
 installation does not add that include. The engine's periodic audit also repairs
 missing owned rules. It does not make firewall flushes interruption-free.
+
+## Re-benchmarking after WAN changes
+
+Measurements survive reloads and restarts, so scores go stale when a WAN comes
+or goes (mwan3 moves traffic between uplinks). `rebench` drops the latency and
+throughput samples, in memory and in the persisted checkpoint, and the normal
+scheduler re-probes. It never closes connections or changes the current
+selection: each selector keeps its choice until new probes complete, then
+normal policy applies. Re-probing respects the usual worker and download
+limits. Unknown names are rejected with an error.
+
+```sh
+/etc/init.d/spoofskipper rebench                          # everything
+/etc/init.d/spoofskipper rebench --provider NAME          # one provider's candidates
+/etc/init.d/spoofskipper rebench --selector NAME          # one selector's candidates
+```
+
+To run it on mwan3 interface events, add to `/etc/mwan3.user`:
+
+```sh
+case "$ACTION" in
+ifup|ifdown|connected|disconnected)
+	# Background with a short debounce so mwan3 is never blocked and a burst of
+	# events (both WANs flapping) causes one rebench. Events arriving after
+	# the sleep start a new cycle.
+	if mkdir /var/run/spoofskipper-rebench.lock 2>/dev/null; then
+		( sleep 10
+		  rmdir /var/run/spoofskipper-rebench.lock
+		  /etc/init.d/spoofskipper rebench >/dev/null 2>&1 ) &
+	fi
+	;;
+esac
+```
+
+The engine's own probe connections leave through the router's normal output
+path, so mwan3's default policy decides which WAN they use; probes therefore
+measure the WAN that mwan3 currently prefers for router-originated traffic.
 
 ## Building
 

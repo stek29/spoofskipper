@@ -162,6 +162,16 @@ func (s *Store) Restore(key Key, pathDigest string) *Sample {
 	return saved.sample
 }
 
+// Forget drops restorable samples whose key matches, so a restart cannot
+// resurrect invalidated measurements for candidates without a current path.
+func (s *Store) Forget(match func(Key) bool) {
+	for key := range s.pending {
+		if match(key) {
+			delete(s.pending, key)
+		}
+	}
+}
+
 func (s *Store) Rotation() map[string]time.Time {
 	return maps.Clone(s.rotation)
 }

@@ -3,6 +3,7 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -162,5 +163,41 @@ func TestDashboardIsReadOnlyAndEscapesStatus(t *testing.T) {
 	}
 	if _, err := Send(t.Context(), path, "status"); err != nil {
 		t.Fatalf("disabling dashboard affected control socket: %v", err)
+	}
+}
+
+func TestRebenchRoundTrip(t *testing.T) {
+	path := socketPath(t)
+	s, err := New(path, func() any { return nil }, func(string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := Rebench(t.Context(), path, "", ""); err == nil {
+		t.Fatal("rebench without a handler must be unavailable")
+	}
+	var scope [2]string
+	s.HandleRebench(func(_ context.Context, provider, selector string) (int, error) {
+		scope = [2]string{provider, selector}
+		switch provider {
+		case "bad":
+			return 0, Rejection("unknown provider")
+		case "down":
+			return 0, errors.New("synthetic private detail")
+		}
+		return 3, nil
+	})
+	data, err := Rebench(t.Context(), path, "p one", "sel&x")
+	if err != nil || string(data) != "{\"invalidated\":3}\n" || scope != [2]string{"p one", "sel&x"} {
+		t.Fatalf("round trip: %q %v %v", data, err, scope)
+	}
+	if _, err := Rebench(t.Context(), path, "", ""); err != nil || scope != [2]string{} {
+		t.Fatalf("unscoped: %v %v", err, scope)
+	}
+	if _, err := Rebench(t.Context(), path, "bad", ""); err == nil || !strings.Contains(err.Error(), "unknown provider") {
+		t.Fatalf("expected a clear scope error, got %v", err)
+	}
+	if _, err := Rebench(t.Context(), path, "down", ""); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("internal errors must stay private, got %v", err)
 	}
 }

@@ -22,6 +22,7 @@ source "$repo/openwrt/package/files/spoofskipper.init"
 [[ $SOCKET == "$RUNTIME_DIR/manager.sock" ]]
 grep -qxF refresh "$work/extra-command"
 grep -qxF resync "$work/extra-command"
+grep -qxF rebench "$work/extra-command"
 grep -qxF '/etc/spoofskipper/' "$repo/openwrt/package/files/spoofskipper.keep"
 
 PROG="$work/bin"
@@ -63,9 +64,15 @@ service_stopped
 reload_service
 refresh
 resync
+rebench
+[[ ! -S "$SOCKET" ]]
+mkdir -p "$RUNTIME_DIR"
+python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$SOCKET"
+rebench --provider main --selector pick
 cat > "$work/expected" <<EXPECTED
 -socket $SOCKET -wait 22s
 ctl reload -socket $SOCKET
 ctl refresh -socket $SOCKET
+ctl rebench -socket $SOCKET --provider main --selector pick
 EXPECTED
 diff -u "$work/expected" "$TEST_CTL_LOG"

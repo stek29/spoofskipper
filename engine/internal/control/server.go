@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -30,6 +31,7 @@ type Server struct {
 	command     func(string) error
 	install     SourceInstaller
 	installSlot chan struct{}
+	rebench     atomic.Pointer[Rebencher]
 
 	mu            sync.Mutex
 	dashboardAddr string
@@ -171,6 +173,8 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 		if allowRequest(w, r, http.MethodGet) {
 			s.serveStatus(w)
 		}
+	case "/rebench":
+		s.serveRebench(w, r)
 	case "/capture/install":
 		s.installSource(w, r)
 	case "/reload", "/refresh", "/resync":
