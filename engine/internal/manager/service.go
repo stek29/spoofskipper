@@ -48,6 +48,7 @@ type Status struct {
 	CoreVersion    string                 `json:"core_version"`
 	Measurements   any                    `json:"measurements"`
 	PassiveTraffic []engine.TrafficSample `json:"passive_traffic,omitempty"`
+	TrafficSeen    []engine.TrafficSeen   `json:"traffic_seen,omitempty"`
 }
 
 type Service struct {

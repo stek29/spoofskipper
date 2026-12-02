@@ -18,12 +18,20 @@ type downloadCore struct {
 	fakeCore
 	generation uint64
 	check      func(policy.Key, string, time.Time, uint64) bool
+	failures   func(policy.Key) (attempts, failures, download uint64)
 }
 
 func (c *downloadCore) DownloadGeneration(policy.Key, string) uint64 { return c.generation }
 
 func (c *downloadCore) HasRecentDownload(key policy.Key, path string, generation uint64, since time.Time, minimum uint64) bool {
 	return generation == c.generation && c.check(key, path, since, minimum)
+}
+
+func (c *downloadCore) PassiveFailures(key policy.Key, _ string, generation uint64) (uint64, uint64, uint64) {
+	if c.failures == nil || generation != c.generation {
+		return 0, 0, 0
+	}
+	return c.failures(key)
 }
 
 func activeFixture(t *testing.T) (*Scheduler, *downloadCore, policy.Key, time.Time) {
@@ -240,5 +248,48 @@ func TestPassiveDeferralLeavesSlotForStandby(t *testing.T) {
 	s.Tick(now)
 	if s.deferralsStarted != 1 || len(s.jobs) != 1 || s.jobs[keys["b"]].kind != measure.Throughput {
 		t.Fatal("deferred active leaf consumed standby's bulk worker")
+	}
+}
+
+func TestPassiveFailuresOnlyRequestConfirmation(t *testing.T) {
+	s, core, key, now := activeFixture(t)
+	counts := [3]uint64{}
+	core.failures = func(policy.Key) (uint64, uint64, uint64) { return counts[0], counts[1], counts[2] }
+	trigger := func(attempts, failures, download uint64) bool {
+		counts = [3]uint64{attempts, failures, download}
+		s.samples[key].Confirm = ""
+		delete(s.passiveConfirmAt, key)
+		s.passiveConfirm(now)
+		return s.samples[key].Confirm != ""
+	}
+	for name, c := range map[string][3]uint64{"too few": {4, 4, 0}, "noise": {20, 5, 0}, "download": {6, 6, 1}} {
+		if trigger(c[0], c[1], c[2]) {
+			t.Fatalf("%s triggered a confirmation", name)
+		}
+	}
+	if !trigger(10, 5, 0) || s.samples[key].Confirm != measure.Gate {
+		t.Fatal("threshold did not request a gate confirmation")
+	}
+	sample := s.samples[key]
+	if sample.Health != policy.Healthy || sample.Failures != 0 {
+		t.Fatalf("passive failures changed health: %v %d", sample.Health, sample.Failures)
+	}
+	// Rate limit: the request was consumed, the same evidence must wait.
+	sample.Confirm = ""
+	s.passiveConfirm(now.Add(passiveConfirmCooldown - time.Second))
+	if sample.Confirm != "" {
+		t.Fatal("confirmation was not rate limited")
+	}
+	s.passiveConfirm(now.Add(passiveConfirmCooldown))
+	if sample.Confirm != measure.Gate {
+		t.Fatal("confirmation did not resume after the cooldown")
+	}
+	// Unhealthy candidates are handled by the active machinery.
+	sample.Confirm = ""
+	delete(s.passiveConfirmAt, key)
+	sample.Failures = 1
+	s.passiveConfirm(now)
+	if sample.Confirm != "" {
+		t.Fatal("failing candidate was confirmed passively")
 	}
 }

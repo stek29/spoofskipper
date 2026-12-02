@@ -41,6 +41,20 @@ type TrafficSample struct {
 	DownloadBytes   uint64        `json:"download_bytes"`
 	UploadPackets   uint64        `json:"upload_packets"`
 	DownloadPackets uint64        `json:"download_packets"`
+	// Closed TCP connections and TUN flows that carried upload but no download
+	// count as failures. Nothing here changes health by itself.
+	PassiveAttempts uint64 `json:"passive_attempts,omitempty"`
+	PassiveFailures uint64 `json:"passive_failures,omitempty"`
+}
+
+// TrafficSeen is the lifetime history of one configured outbound. It outlives
+// the windows, the path cap and core recreation, but not the process.
+type TrafficSeen struct {
+	Key            policy.Key `json:"key"`
+	LastTrafficAt  time.Time  `json:"last_traffic_at,omitzero"`
+	LastDownloadAt time.Time  `json:"last_download_at,omitzero"`
+	UploadBytes    uint64     `json:"upload_bytes"`
+	DownloadBytes  uint64     `json:"download_bytes"`
 }
 
 var trafficGeneration atomic.Uint64
@@ -55,6 +69,7 @@ type trafficBucket struct {
 	step    int64
 	bytes   [2]uint64
 	packets [2]uint64
+	conns   [2]uint64 // attempts, failures
 }
 
 type trafficWindow struct {
@@ -72,6 +87,51 @@ type TrafficTracker struct {
 	start      time.Time
 	prunedStep int64
 	paths      map[*trafficPath]*trafficWindow
+	seen       map[policy.Key]*TrafficSeen
+}
+
+// retain drops history of keys that left the configuration.
+func (t *TrafficTracker) retain(keys map[policy.Key]struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key := range t.seen {
+		if _, ok := keys[key]; !ok {
+			delete(t.seen, key)
+		}
+	}
+}
+
+func (t *TrafficTracker) track(key policy.Key) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.seen == nil {
+		t.seen = make(map[policy.Key]*TrafficSeen)
+	}
+	if t.seen[key] == nil {
+		t.seen[key] = &TrafficSeen{Key: key}
+	}
+}
+
+func (t *TrafficTracker) forget(key policy.Key) {
+	t.mu.Lock()
+	delete(t.seen, key)
+	t.mu.Unlock()
+}
+
+// Seen returns the history of outbounds that have carried traffic.
+func (t *TrafficTracker) Seen() []TrafficSeen {
+	t.mu.Lock()
+	out := make([]TrafficSeen, 0, len(t.seen))
+	for _, seen := range t.seen {
+		if !seen.LastTrafficAt.IsZero() {
+			out = append(out, *seen)
+		}
+	}
+	t.mu.Unlock()
+	slices.SortFunc(out, func(a, b TrafficSeen) int {
+		return cmp.Or(cmp.Compare(a.Key.Tag, b.Key.Tag), cmp.Compare(a.Key.Digest, b.Key.Digest))
+	})
+	return out
 }
 
 // Snapshot returns independent copies of the paths with recent traffic.
@@ -107,6 +167,8 @@ func (t *TrafficTracker) Snapshot() []TrafficSample {
 				sample.DownloadBytes += bucket.bytes[1]
 				sample.UploadPackets += bucket.packets[0]
 				sample.DownloadPackets += bucket.packets[1]
+				sample.PassiveAttempts += bucket.conns[0]
+				sample.PassiveFailures += bucket.conns[1]
 			}
 		}
 	}
@@ -126,15 +188,44 @@ func (t *TrafficTracker) record(path *trafficPath, direction int, n int64, packe
 	now := t.now()
 	if t.paths == nil {
 		t.start = now
-		t.paths = make(map[*trafficPath]*trafficWindow)
+	}
+	if seen := t.seen[path.key]; seen != nil {
+		seen.LastTrafficAt = now
+		if direction == trafficDownload {
+			seen.LastDownloadAt = now
+			seen.DownloadBytes += uint64(n)
+		} else {
+			seen.UploadBytes += uint64(n)
+		}
 	}
 	step := t.step(now)
+	window, bucket := t.bucket(path, now, step)
+	if window == nil {
+		return
+	}
+	bucket.bytes[direction] += uint64(n)
+	if packet {
+		bucket.packets[direction]++
+	}
+	window.lastAt = now
+	if direction == trafficDownload {
+		window.lastDownloadAt = now
+	}
+}
+
+// bucket returns the current bucket of the path's window, or nil when the path
+// limit is reached. The caller holds t.mu and has initialized t.paths.
+func (t *TrafficTracker) bucket(path *trafficPath, now time.Time, step int64) (*trafficWindow, *trafficBucket) {
+	if t.paths == nil {
+		t.start = now
+		t.paths = make(map[*trafficPath]*trafficWindow)
+	}
 	window := t.paths[path]
 	if window == nil {
 		if len(t.paths) == trafficPathLimit {
 			t.expire(step)
 			if len(t.paths) == trafficPathLimit {
-				return
+				return nil, nil
 			}
 		}
 		window = new(trafficWindow)
@@ -144,15 +235,58 @@ func (t *TrafficTracker) record(path *trafficPath, direction int, n int64, packe
 	if bucket.step != step {
 		*bucket = trafficBucket{step: step}
 	}
-	bucket.bytes[direction] += uint64(n)
-	if packet {
-		bucket.packets[direction]++
-	}
 	window.lastStep = step
-	window.lastAt = now
-	if direction == trafficDownload {
-		window.lastDownloadAt = now
+	return window, bucket
+}
+
+// recordClose counts a finished connection. Connections that moved nothing in
+// either direction are idle probes of the client, not evidence.
+func (t *TrafficTracker) recordClose(path *trafficPath, up, down uint64) {
+	if up == 0 && down == 0 {
+		return
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if t.paths == nil {
+		t.start = now
+	}
+	_, bucket := t.bucket(path, now, t.step(now))
+	if bucket == nil {
+		return
+	}
+	bucket.conns[0]++
+	if down == 0 {
+		bucket.conns[1]++
+	}
+}
+
+// PassiveFailures reports the window's closed connections and how many carried
+// upload without any download, plus the window's download bytes. It requires
+// the published binding that supplied the generation.
+func (i *Instance) PassiveFailures(key policy.Key, digest string, generation uint64) (attempts, failures, download uint64) {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	path := i.publishedTrafficPath(key, digest)
+	if path == nil || path.generation != generation {
+		return 0, 0, 0
+	}
+	t := i.traffic.tracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	window := t.paths[path]
+	if window == nil {
+		return 0, 0, 0
+	}
+	step := t.step(t.now())
+	for _, bucket := range window.buckets {
+		if bucket.step > step-trafficBucketCount && bucket.step <= step {
+			attempts += bucket.conns[0]
+			failures += bucket.conns[1]
+			download += bucket.bytes[trafficDownload]
+		}
+	}
+	return attempts, failures, download
 }
 
 // DownloadGeneration identifies the published leaf object across scheduler refreshes.
@@ -257,6 +391,11 @@ var _ adapter.ConnectionTracker = (*trafficHooks)(nil)
 // leaves after they drain. Existing wrappers carry their original identity.
 func (t *TrafficTracker) install(instance *box.Box, candidates []policy.Candidate) *trafficHooks {
 	hooks := &trafficHooks{tracker: t, paths: make(map[adapter.Outbound]*trafficPath)}
+	keys := make(map[policy.Key]struct{}, len(candidates))
+	for _, candidate := range candidates {
+		keys[candidate.Key] = struct{}{}
+	}
+	t.retain(keys)
 	for _, candidate := range candidates {
 		if outbound, loaded := instance.Outbound().Outbound(candidate.Key.Tag); loaded {
 			hooks.bind(outbound, candidate)
@@ -290,6 +429,7 @@ func (h *trafficHooks) bind(leaf adapter.Outbound, candidate policy.Candidate) {
 		h.paths[leaf] = path
 	}
 	h.mu.Unlock()
+	h.tracker.track(key)
 }
 
 func (h *trafficHooks) unbind(leaf adapter.Outbound) {
@@ -297,8 +437,18 @@ func (h *trafficHooks) unbind(leaf adapter.Outbound) {
 		return
 	}
 	h.mu.Lock()
+	removed := h.paths[leaf]
 	delete(h.paths, leaf)
+	shared := false
+	if removed != nil {
+		for _, path := range h.paths {
+			shared = shared || path.key == removed.key
+		}
+	}
 	h.mu.Unlock()
+	if removed != nil && !shared {
+		h.tracker.forget(removed.key)
+	}
 }
 
 func trafficObject(outbound adapter.Outbound) bool {
@@ -331,7 +481,28 @@ func (h *trafficHooks) RoutedConnection(_ context.Context, conn net.Conn, metada
 	if !found {
 		return conn
 	}
-	return bufio.NewCounterConn(conn, []N.CountFunc{h.counter(path, trafficUpload, false)}, []N.CountFunc{h.counter(path, trafficDownload, false)})
+	closing := &closeCounter{tracker: h.tracker, path: path}
+	up, down := h.counter(path, trafficUpload, false), h.counter(path, trafficDownload, false)
+	counted := bufio.NewCounterConn(conn,
+		[]N.CountFunc{func(n int64) { closing.up.Add(uint64(n)); up(n) }},
+		[]N.CountFunc{func(n int64) { closing.down.Add(uint64(n)); down(n) }})
+	closing.CounterConn = counted
+	return closing
+}
+
+// closeCounter reports how a TCP connection ended once. It cannot see dial
+// failures directly: the router closes such a connection without a download.
+type closeCounter struct {
+	*bufio.CounterConn
+	tracker  *TrafficTracker
+	path     *trafficPath
+	up, down atomic.Uint64
+	once     sync.Once
+}
+
+func (c *closeCounter) Close() error {
+	c.once.Do(func() { c.tracker.recordClose(c.path, c.up.Load(), c.down.Load()) })
+	return c.CounterConn.Close()
 }
 
 func (h *trafficHooks) RoutedPacketConnection(_ context.Context, conn N.PacketConn, metadata adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
@@ -356,18 +527,24 @@ func (h *trafficHooks) RoutedFlow(_ context.Context, metadata adapter.InboundCon
 }
 
 type trafficFlow struct {
-	tracker *TrafficTracker
-	path    *trafficPath
+	tracker  *TrafficTracker
+	path     *trafficPath
+	up, down atomic.Uint64
+	once     sync.Once
 }
 
-func (*trafficFlow) AttachFlow(tun.FlowHandle)     {}
-func (*trafficFlow) FlowEstablished()              {}
-func (*trafficFlow) CloseFlow(tun.FlowCloseReason) {}
+func (*trafficFlow) AttachFlow(tun.FlowHandle) {}
+func (*trafficFlow) FlowEstablished()          {}
+func (t *trafficFlow) CloseFlow(tun.FlowCloseReason) {
+	t.once.Do(func() { t.tracker.recordClose(t.path, t.up.Load(), t.down.Load()) })
+}
 
 func (t *trafficFlow) CountForward(n int) {
+	t.up.Add(uint64(max(n, 0)))
 	t.tracker.record(t.path, trafficUpload, int64(n), true)
 }
 
 func (t *trafficFlow) CountReverse(n int) {
+	t.down.Add(uint64(max(n, 0)))
 	t.tracker.record(t.path, trafficDownload, int64(n), true)
 }

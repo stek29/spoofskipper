@@ -36,6 +36,7 @@ type testTrafficStream struct {
 
 func (c *testTrafficStream) Read(p []byte) (int, error)  { return c.read.Read(p) }
 func (c *testTrafficStream) Write(p []byte) (int, error) { return c.write.Write(p) }
+func (c *testTrafficStream) Close() error                { return nil }
 
 type testTrafficPacket struct {
 	N.PacketConn
@@ -311,5 +312,122 @@ func TestDownloadEvidenceUsesCurrentBindingAcrossRestart(t *testing.T) {
 	}
 	if samples := tracker.Snapshot(); len(samples) != 1 || samples[0].DownloadBytes != 299 {
 		t.Fatal("status did not aggregate the same immutable identity across instances")
+	}
+}
+
+func newTestHooks(tracker *TrafficTracker) *trafficHooks {
+	return &trafficHooks{tracker: tracker, paths: make(map[adapter.Outbound]*trafficPath)}
+}
+
+func trafficContext(leaf adapter.Outbound) adapter.InboundContext {
+	return adapter.InboundContext{Inbound: "tun", OutboundChain: []adapter.Outbound{leaf}}
+}
+
+func TestTrafficSeenOutlivesWindowsAndReload(t *testing.T) {
+	now := time.Unix(1000, 0)
+	tracker := &TrafficTracker{clock: func() time.Time { return now }}
+	key := policy.Key{Tag: "leaf", Digest: "a"}
+	other := policy.Key{Tag: "gone", Digest: "b"}
+	leaf := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	gone := &testTrafficLeaf{tag: "gone", kind: "vless"}
+	hooks := newTestHooks(tracker)
+	hooks.bind(leaf, policy.Candidate{Key: key})
+	hooks.bind(gone, policy.Candidate{Key: other})
+	if len(tracker.Seen()) != 0 {
+		t.Fatal("an unused outbound was reported as seen")
+	}
+	flow := hooks.RoutedFlow(t.Context(), trafficContext(leaf), nil, leaf)
+	flow.CountForward(5)
+	now = now.Add(time.Second)
+	flow.CountReverse(7)
+	now = now.Add(time.Hour)
+	if len(tracker.Snapshot()) != 0 {
+		t.Fatal("the window should have expired")
+	}
+	seen := tracker.Seen()
+	if len(seen) != 1 || seen[0].Key != key || seen[0].UploadBytes != 5 || seen[0].DownloadBytes != 7 ||
+		!seen[0].LastDownloadAt.Equal(time.Unix(1001, 0)) || !seen[0].LastTrafficAt.Equal(time.Unix(1001, 0)) {
+		t.Fatalf("history lost after the window expired: %+v", seen)
+	}
+	// A new core shares the tracker and keeps history of the same definition,
+	// but a definition that left the configuration is pruned.
+	tracker.retain(map[policy.Key]struct{}{key: {}})
+	hooks = newTestHooks(tracker)
+	hooks.bind(leaf, policy.Candidate{Key: key})
+	if seen := tracker.Seen(); len(seen) != 1 || seen[0].DownloadBytes != 7 {
+		t.Fatalf("history lost across core recreation: %+v", seen)
+	}
+	tracker.retain(nil)
+	if len(tracker.Seen()) != 0 {
+		t.Fatal("removed definition kept its history")
+	}
+	// Traffic of a draining object cannot resurrect pruned history.
+	oldFlow := hooks.RoutedFlow(t.Context(), trafficContext(leaf), nil, leaf)
+	oldFlow.CountReverse(1)
+	if len(tracker.Seen()) != 0 {
+		t.Fatal("pruned history was recreated by late traffic")
+	}
+}
+
+func TestTrafficSeenForgottenOnUnbindUnlessShared(t *testing.T) {
+	tracker := &TrafficTracker{}
+	key := policy.Key{Tag: "leaf", Digest: "a"}
+	first, second := &testTrafficLeaf{tag: "leaf", kind: "vless"}, &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	hooks := newTestHooks(tracker)
+	hooks.bind(first, policy.Candidate{Key: key})
+	hooks.bind(second, policy.Candidate{Key: key})
+	hooks.RoutedFlow(t.Context(), trafficContext(first), nil, first).CountReverse(3)
+	hooks.unbind(first)
+	if len(tracker.Seen()) != 1 {
+		t.Fatal("history dropped while the definition is still bound")
+	}
+	hooks.unbind(second)
+	if len(tracker.Seen()) != 0 {
+		t.Fatal("history kept after the definition was removed")
+	}
+}
+
+func TestTrafficSeenSurvivesPathCap(t *testing.T) {
+	tracker := &TrafficTracker{}
+	hooks := newTestHooks(tracker)
+	for i := range trafficPathLimit + 5 {
+		leaf := &testTrafficLeaf{tag: fmt.Sprint("leaf", i), kind: "vless"}
+		hooks.bind(leaf, policy.Candidate{Key: policy.Key{Tag: leaf.tag, Digest: "d"}})
+		hooks.RoutedFlow(t.Context(), trafficContext(leaf), nil, leaf).CountReverse(1)
+	}
+	if len(tracker.Snapshot()) != trafficPathLimit || len(tracker.Seen()) != trafficPathLimit+5 {
+		t.Fatal("history must not share the path cap")
+	}
+}
+
+func TestPassiveCloseCountsFailuresOnly(t *testing.T) {
+	now := time.Unix(1000, 0)
+	tracker := &TrafficTracker{clock: func() time.Time { return now }}
+	key := policy.Key{Tag: "leaf", Digest: "a"}
+	leaf := &testTrafficLeaf{tag: "leaf", kind: "vless"}
+	hooks := newTestHooks(tracker)
+	hooks.bind(leaf, policy.Candidate{Key: key})
+	closeFlow := func(up, down int) {
+		flow := hooks.RoutedFlow(t.Context(), trafficContext(leaf), nil, leaf)
+		flow.CountForward(up)
+		flow.CountReverse(down)
+		flow.CloseFlow(0)
+		flow.CloseFlow(0) // closing twice must not count twice
+	}
+	closeFlow(0, 0)   // idle: not evidence
+	closeFlow(100, 0) // uploaded, nothing came back
+	closeFlow(100, 50)
+	stream := &testTrafficStream{read: bytes.NewReader([]byte("x"))}
+	tracked := hooks.RoutedConnection(t.Context(), stream, trafficContext(leaf), nil, leaf)
+	_, _ = tracked.Read(make([]byte, 1)) // client upload only
+	_ = tracked.Close()
+	_ = tracked.Close()
+	sample := tracker.Snapshot()[0]
+	if sample.PassiveAttempts != 3 || sample.PassiveFailures != 2 {
+		t.Fatalf("attempts/failures = %d/%d, want 3/2", sample.PassiveAttempts, sample.PassiveFailures)
+	}
+	now = now.Add(2 * trafficBucketWidth * trafficBucketCount)
+	if len(tracker.Snapshot()) != 0 {
+		t.Fatal("failure counters outlived the window")
 	}
 }

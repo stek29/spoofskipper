@@ -363,3 +363,14 @@ func TestDashboardLargePreview(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardLastSeenAndPassiveFailures(t *testing.T) {
+	page := renderDashboardFixture(t, `{"running":true,"measurements":{"captured_at":"2026-12-01T10:00:00Z","settings":{"margin":1.15},"selectors":[]},
+	"passive_traffic":[{"key":{"Tag":"leaf"},"download_bytes":0,"passive_attempts":9,"passive_failures":6}],
+	"traffic_seen":[{"key":{"Tag":"leaf"},"last_traffic_at":"2026-12-01T09:46:00Z","last_download_at":"2026-12-01T09:40:00Z","upload_bytes":1024,"download_bytes":1288490189}]}`)
+	for _, want := range []string{"14m0s ago", "20m0s ago", "1.20 GiB / 1.00 KiB", "9 / 6"} {
+		if !strings.Contains(dashboardVisibleText(t, page)+page, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

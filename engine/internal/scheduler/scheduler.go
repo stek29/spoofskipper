@@ -30,12 +30,14 @@ type Core interface {
 type downloadSource interface {
 	DownloadGeneration(key policy.Key, path string) uint64
 	HasRecentDownload(key policy.Key, path string, generation uint64, since time.Time, minimum uint64) bool
+	PassiveFailures(key policy.Key, path string, generation uint64) (attempts, failures, download uint64)
 }
 
 type Scheduler struct {
 	downloads        downloadSource
 	passive          map[policy.Key]*throughputDeferral
 	deferralsStarted uint64
+	passiveConfirmAt map[policy.Key]time.Time
 
 	log         func(string, map[string]any)
 	store       *policy.Store
@@ -274,6 +276,7 @@ func (s *Scheduler) Tick(now time.Time) {
 	s.checkUplink(now)
 	if !s.uplinkDown {
 		requested := s.applyPolicy(now)
+		s.passiveConfirm(now)
 		s.schedule(now, requested)
 	} else {
 		for _, d := range s.passive {

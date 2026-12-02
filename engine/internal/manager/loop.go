@@ -51,7 +51,7 @@ func (st *runState) log(event string, fields map[string]any) { st.s.options.Log(
 func (st *runState) update() {
 	_, stuck := render.RenderState()
 	now := time.Now()
-	st.s.status.Store(Status{Capture: st.lifecycle.captureStatus(), Running: st.lifecycle.Core != nil, Refreshing: st.job != nil, RenderStuck: stuck, LastEvent: st.lastEvent, LastUpdate: st.lastUpdate, CoreVersion: engine.Version(), Measurements: st.probes.Snapshot(now), PassiveTraffic: st.tracker.Snapshot(), Providers: st.providerStatus.snapshot(now)})
+	st.s.status.Store(Status{Capture: st.lifecycle.captureStatus(), Running: st.lifecycle.Core != nil, Refreshing: st.job != nil, RenderStuck: stuck, LastEvent: st.lastEvent, LastUpdate: st.lastUpdate, CoreVersion: engine.Version(), Measurements: st.probes.Snapshot(now), PassiveTraffic: st.tracker.Snapshot(), TrafficSeen: st.tracker.Seen(), Providers: st.providerStatus.snapshot(now)})
 }
 
 // stopJob cancels the running refresh and waits for its worker to finish.
