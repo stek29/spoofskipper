@@ -71,7 +71,7 @@ func TestShippedTemplateCapture(t *testing.T) {
 		t.Fatal("kernel capture block was consumed")
 	}
 	kernelRules := router["route"].(map[string]any)["rules"].([]any)
-	if len(kernelRules) != 6 || kernelRules[3].(map[string]any)["outbound"] != "direct" || kernelRules[4].(map[string]any)["outbound"] != "direct" {
+	if len(kernelRules) != 6 || kernelRules[1].(map[string]any)["outbound"] != "direct" || kernelRules[2].(map[string]any)["outbound"] != "direct" || kernelRules[3].(map[string]any)["action"] != "hijack-dns" {
 		t.Fatal("kernel capture did not generate its exclusion and capture rules")
 	}
 	for name, site := range map[string]string{
@@ -97,10 +97,10 @@ func TestShippedTemplateCapture(t *testing.T) {
 	}
 	rules := captured["route"].(map[string]any)["rules"].([]any)
 	oldRules := baseline["route"].(map[string]any)["rules"].([]any)
-	if len(rules) != len(oldRules)+1 || !reflect.DeepEqual(rules[:3], oldRules[:3]) || !reflect.DeepEqual(rules[4:], oldRules[3:]) {
-		t.Fatal("capture changed DNS/private rule precedence or TUN fallback")
+	if len(rules) != len(oldRules)+1 || !reflect.DeepEqual(rules[:1], oldRules[:1]) || !reflect.DeepEqual(rules[2:], oldRules[1:]) {
+		t.Fatal("capture must follow the sniff rule and precede hijack-dns, the private rule and the TUN fallback")
 	}
-	generated := rules[3].(map[string]any)
+	generated := rules[1].(map[string]any)
 	scope := generated["rules"].([]any)[0].(map[string]any)
 	if generated["outbound"] != "direct" || scope["inbound"] != "tun" {
 		t.Fatal("template capture defaults were not applied")

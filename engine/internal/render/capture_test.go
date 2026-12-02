@@ -65,17 +65,17 @@ func TestRenderCapture(t *testing.T) {
 	generated := spec.RouteRules()
 	rules := route["rules"].([]any)
 	oldRules := originalRoute["rules"].([]any)
-	// The block lands before the first catchall covering the captured inbound.
+	// The block lands after the leading sniff and before every terminal rule.
 	if len(rules) != len(oldRules)+len(generated) || len(generated) != 4 ||
-		!reflect.DeepEqual(rules[:5], oldRules[:5]) || !reflect.DeepEqual(rules[5:9], generated) || !reflect.DeepEqual(rules[9:], oldRules[5:]) {
-		t.Fatal("capture must preserve explicit rules before both inbound catchalls")
+		!reflect.DeepEqual(rules[:1], oldRules[:1]) || !reflect.DeepEqual(rules[1:5], generated) || !reflect.DeepEqual(rules[5:], oldRules[1:]) {
+		t.Fatal("capture must follow the leading non-terminal rules and precede all others")
 	}
-	exclusion := rules[5].(map[string]any)
+	exclusion := rules[1].(map[string]any)
 	if exclusion["outbound"] != "direct" || exclusion["rules"].([]any)[0].(map[string]any)["inbound"] != "other" {
 		t.Error("source exclusion must route directly and precede the capture rules")
 	}
 	want := map[string]any{"inbound": "other", "rule_set": "remote", "outbound": "proxy", "action": "route"}
-	if !reflect.DeepEqual(rules[8], want) {
+	if !reflect.DeepEqual(rules[4], want) {
 		t.Error("wildcard capture did not use the requested inbound, rule set and outbound")
 	}
 }
@@ -142,11 +142,7 @@ func TestCaptureFallbackAndAbsent(t *testing.T) {
 			if err := ApplyCapture(config); err != nil {
 				t.Fatal(err)
 			}
-			position := 0
-			if name == "conditional" {
-				position = 1
-			}
-			generated := route["rules"].([]any)[position].(map[string]any)
+			generated := route["rules"].([]any)[0].(map[string]any)
 			if generated["outbound"] != "warp" || route["final"] != "direct" {
 				t.Fatal("capture placement changed the fallback or lost the endpoint")
 			}
@@ -154,27 +150,23 @@ func TestCaptureFallbackAndAbsent(t *testing.T) {
 	}
 }
 
-func TestCaptureFallbackWithInvertedInboundOrInactiveMatchers(t *testing.T) {
+func TestCapturePrecedesEveryTerminalRule(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		rule     string
+		rules    string
 		position int
 	}{
-		{"inverted unrelated inbound", `{"inbound":"dns","invert":true,"outbound":"direct"}`, 0},
-		{"inverted captured inbound", `{"inbound":"tun","invert":true,"outbound":"direct"}`, 1},
-		{"empty network", `{"inbound":"tun","network":[],"outbound":"direct"}`, 0},
-		{"nonempty network", `{"inbound":"tun","network":["tcp"],"outbound":"direct"}`, 1},
-		{"empty port and domain lists", `{"inbound":"tun","port":[],"domain_suffix":[],"outbound":"direct"}`, 0},
-		{"nonempty port list", `{"inbound":"tun","port":[443],"outbound":"direct"}`, 1},
-		{"disabled private match", `{"inbound":"tun","ip_is_private":false,"outbound":"direct"}`, 0},
-		{"enabled private match", `{"inbound":"tun","ip_is_private":true,"outbound":"direct"}`, 1},
-		{"empty interface maps", `{"inbound":"tun","interface_address":{},"network_interface_address":{},"outbound":"direct"}`, 0},
+		{"sniff only", `[{"inbound":"tun","action":"sniff"},{"inbound":"tun","outbound":"direct"}]`, 1},
+		{"non-terminal run", `[{"action":"sniff"},{"action":"resolve"},{"action":"route-options","override_port":443},{"inbound":"mixed","action":"bypass"},{"action":"hijack-dns"}]`, 4},
+		{"terminal for another inbound", `[{"inbound":"mixed","action":"reject"},{"outbound":"direct"}]`, 0},
+		{"terminal after non-terminal", `[{"action":"sniff"},{"ip_is_private":true,"outbound":"direct"},{"action":"sniff"}]`, 1},
+		{"no terminal rule", `[{"action":"sniff"}]`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := decode(t, captureBase)
 			config["capture"] = decode(t, `{"capture":{"rules":[{"rule_set":"known","outbound":"warp"}]}}`)["capture"]
 			route := config["route"].(map[string]any)
-			route["rules"] = []any{decode(t, tc.rule)}
+			route["rules"] = decode(t, `{"rules":`+tc.rules+`}`)["rules"]
 			if err := ApplyCapture(config); err != nil {
 				t.Fatal(err)
 			}
@@ -183,6 +175,12 @@ func TestCaptureFallbackWithInvertedInboundOrInactiveMatchers(t *testing.T) {
 				t.Errorf("capture missing at position %d: outbound = %v", tc.position, got)
 			}
 		})
+	}
+	config := decode(t, captureBase)
+	config["capture"] = decode(t, `{"capture":{"rules":[{"rule_set":"known","outbound":"warp"}]}}`)["capture"]
+	config["route"].(map[string]any)["rules"] = decode(t, `{"rules":[{"action":"private-value"}]}`)["rules"]
+	if err := ApplyCapture(config); err == nil {
+		t.Fatalf("unknown action accepted: %v", err)
 	}
 }
 
@@ -207,9 +205,10 @@ func TestCaptureRejectsInvalidInput(t *testing.T) {
 		"bad network":       `{"rules":[` + rule + `,"match":[{"network":"private-value"}]}]}`,
 		"list network":      `{"rules":[` + rule + `,"match":[{"network":["tcp"]}]}]}`,
 		"empty match":       `{"rules":[` + rule + `,"match":[]}]}`,
-		"port no network":   `{"rules":[` + rule + `,"match":[{"port":[443]}]}]}`,
-		"non-array port":    `{"rules":[` + rule + `,"match":[{"network":"tcp","port":443}]}]}`,
-		"duplicate port":    `{"rules":[` + rule + `,"match":[{"network":"tcp","port":[443,443]}]}]}`,
+		"empty port":        `{"rules":[` + rule + `,"match":[{"network":"tcp","port":[]}]}]}`,
+		"bad port_range":    `{"rules":[` + rule + `,"match":[{"network":"tcp","port_range":["5:1"]}]}]}`,
+		"text port_range":   `{"rules":[` + rule + `,"match":[{"network":"tcp","port_range":["a:b"]}]}]}`,
+		"unbounded range":   `{"rules":[` + rule + `,"match":[{"network":"tcp","port_range":["443"]}]}]}`,
 		"float port":        `{"rules":[` + rule + `,"match":[{"network":"tcp","port":[443.5]}]}]}`,
 		"oversized port":    `{"rules":[` + rule + `,"match":[{"network":"tcp","port":[65536]}]}]}`,
 		"zero port":         `{"rules":[` + rule + `,"match":[{"network":"tcp","port":[0]}]}]}`,
@@ -234,9 +233,7 @@ func TestCaptureRejectsMalformedRouteRules(t *testing.T) {
 	for _, value := range []string{
 		`null`, `{}`, `[null]`,
 		`[{"outbound":"direct"},"private-value"]`,
-		`[{"type":"logical","mode":"and","rules":[null],"outbound":"direct"}]`,
-		`[{"inbound":[1],"outbound":"direct"}]`,
-		`[{"inbound":"tun","outbound":"direct","private-value":[]}]`,
+		`[{"action":1}]`, `[{"action":"route"}]`,
 	} {
 		config := decode(t, captureBase)
 		config["capture"] = decode(t, `{"capture":{"rules":[{"rule_set":"known","outbound":"direct"}]}}`)["capture"]

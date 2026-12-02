@@ -77,13 +77,17 @@ local default_config = {
   //       mark: 16, mask: 16, bypass_mark: 0, table: 180, priority: 1200,
   //     },
   //     rules: [{
-  //       rule_set: 'subnets',               // local source JSON or inline, ip_cidr rules only
+  //       rule_set: 'subnets',               // local source JSON or inline; ip_cidr rules with optional network/port/port_range
   //       outbound: 'proxy',                 // defaults to tun_outbound
-  //       match: [{ network: 'tcp', port: [80, 443] }, { network: 'udp', port: [443] }],
+  //       match: [{ network: 'tcp', port: [80, 443] }, { network: 'udp', port: [443] }],  // also port_range: ['1000:2000']
   //       exclude_source: ['192.0.2.9/32'],  // these sources go to `direct` instead
   //     }],
   //   }
   // `inbound` names the TUN (default 'tun'). Override with `capture: {...}`.
+  // The generated block is placed ahead of every terminal route rule (only the
+  // leading sniff rule precedes it): hijack-dns, `ip_is_private` -> direct,
+  // extra_route_rules and the TUN fallback all come after it. Nothing is
+  // subtracted from a set: private ranges listed in it are captured too.
   capture: { rules: [] },
   // HTTP client (shared tag or inline options) to use for geosites
   gs_http_client: 'direct',
@@ -254,6 +258,8 @@ local default_config = {
         },
       ],
       route: {
+        // The engine inserts the capture block after the leading sniff rule and
+        // before the first terminal rule (hijack-dns below).
         rules: [
                  {
                    inbound: 'dns-server',
