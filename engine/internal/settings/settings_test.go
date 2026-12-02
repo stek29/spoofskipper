@@ -34,11 +34,14 @@ func TestInvalidSettingsRevokeOwnership(t *testing.T) {
 		"requires probes":         `{"managed_selectors":["choice"]}`,
 		"duplicate tier provider": `{"selector_priorities":{"choice":[["a"],["a"]]}}`,
 		"null weight":             `{"provider_weights":{"a":null}}`,
-		"worker limit":            `{"probe_workers":5}`,
+		"fixed worker key":        `{"probe_workers":2}`,
+		"fixed timing key":        `{"gate_active_seconds":10}`,
+		"fixed rotation key":      `{"throughput_rotation_seconds":10}`,
+		"unknown key":             `{"typo":1}`,
 		"invalid dashboard":       `{"dashboard_listen":"example.test:9090"}`,
 		"invalid TLS URL":         `{"probes_enabled":true,"probe_urls":["http://example.test/fixture-secret"]}`,
 		"invalid HTTPS user":      `{"probes_enabled":true,"probe_urls":["https://fixture-secret@example.test/"]}`,
-		"invalid budget":          `{"throughput_evidence_mib":40}`,
+		"fixed budget key":        `{"throughput_evidence_mib":8}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, err := parseFixture(t, raw)
