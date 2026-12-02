@@ -31,15 +31,15 @@ endef
 define Package/spoofskipper-ui
   SECTION:=net
   CATEGORY:=Network
-  TITLE:=Spoofskipper sing-box dashboard
-  URL:=https://github.com/SagerNet/sing-box-dashboard
+  TITLE:=Spoofskipper Clash dashboard
+  URL:=https://github.com/MetaCubeX/Yacd-meta
   PKGARCH:=all
-  LICENSE:=GPL-3.0-or-later
-  LICENSE_FILES:=dashboard-licenses/LICENSE dashboard-licenses/THIRD_PARTY_NOTICES.md
+  LICENSE:=MIT
+  LICENSE_FILES:=clash-ui-licenses/LICENSE clash-ui-licenses/THIRD_PARTY_NOTICES.md clash-ui-licenses/Twemoji-Mozilla-LICENSE.md
 endef
 
 define Package/spoofskipper-ui/description
-  Optional static sing-box dashboard served by the native sing-box api service.
+  Optional static Yacd-meta dashboard for the Spoofskipper Clash API.
 endef
 
 define Build/Prepare
@@ -67,11 +67,10 @@ define Package/spoofskipper/install
 endef
 
 define Package/spoofskipper-ui/install
-	$(INSTALL_DIR) $(1)/usr/share/spoofskipper/dashboard
+	$(INSTALL_DIR) $(1)/usr/share/spoofskipper/clash-ui
 	$(INSTALL_DIR) $(1)/usr/share/licenses/spoofskipper-ui
-	$(CP) $(PKG_BUILD_DIR)/dashboard/. $(1)/usr/share/spoofskipper/dashboard/
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/dashboard-licenses/* $(1)/usr/share/licenses/spoofskipper-ui/
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/dashboard/licenses/NotoColorEmoji-OFL.txt $(1)/usr/share/licenses/spoofskipper-ui/
+	$(CP) $(PKG_BUILD_DIR)/clash-ui/. $(1)/usr/share/spoofskipper/clash-ui/
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/clash-ui-licenses/* $(1)/usr/share/licenses/spoofskipper-ui/
 endef
 
 $(eval $(call BuildPackage,spoofskipper))

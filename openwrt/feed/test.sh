@@ -47,5 +47,5 @@ cmp "$binaries/spoofskipper-capture-cleanup" "$tmp/extracted/usr/libexec/spoofsk
 cmp "$repo/openwrt/package/files/spoofskipper.keep" "$tmp/extracted/lib/upgrade/keep.d/spoofskipper"
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/ui" \
     "$tmp/download/spoofskipper-ui-$version-r1.apk"
-test -s "$tmp/ui/usr/share/spoofskipper/dashboard/index.html"
+test -s "$tmp/ui/usr/share/spoofskipper/clash-ui/index.html"
 test -s "$tmp/ui/usr/share/licenses/spoofskipper-ui/LICENSE"

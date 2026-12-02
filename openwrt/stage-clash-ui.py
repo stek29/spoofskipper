@@ -11,32 +11,38 @@ import zipfile
 from pathlib import Path
 
 
-PAGES_COMMIT = "d77c2f016a7681aa1704e9f83c69139edb230c97"
-SOURCE_COMMIT = "3e4bf08e5bf5b9417cf9c36e5a2d5abcb21bdd34"
-ARCHIVE_URL = f"https://github.com/SagerNet/sing-box-dashboard/archive/{PAGES_COMMIT}.zip"
-ARCHIVE_SHA256 = "fa3afee26f13fb5a980a8df7598d996c2dba2d5bf9aa4e1ce0b63c46c757511f"
-ARCHIVE_ROOT = f"sing-box-dashboard-{PAGES_COMMIT}"
+PAGES_COMMIT = "255466981cc24030151d27abb395b2b8e0ec7cc1"
+SOURCE_COMMIT = "f5c9009b2bb3af536be6f6c0cf9e91d96c95210c"
+ARCHIVE_URL = f"https://github.com/MetaCubeX/Yacd-meta/archive/{PAGES_COMMIT}.zip"
+ARCHIVE_SHA256 = "3e79c2ab392ddf12f83cc6ad5f30c4642085cea8d357962465c9e11f636a2fbf"
+ARCHIVE_ROOT = f"Yacd-meta-{PAGES_COMMIT}"
 NOTICE = "THIRD_PARTY_NOTICES.md"
-# sing-box treats a dashboard directory without this file as user-provided and
-# never downloads or replaces it.
-FORBIDDEN = ".etag"
+UPSTREAM_COMMIT = "d37a1ffa992d45560fcdfb008a2a6a5b76062654"
 LICENSES = (
     (
         "LICENSE",
-        f"https://raw.githubusercontent.com/SagerNet/sing-box-dashboard/{SOURCE_COMMIT}/LICENSE",
-        "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c",
+        f"https://raw.githubusercontent.com/haishanh/yacd/{UPSTREAM_COMMIT}/LICENSE",
+        "936739905651bad43f4d2e908accdd72596e6c5de0b287465e0db9ffab92cbfb",
+    ),
+    (
+        "Twemoji-Mozilla-LICENSE.md",
+        "https://raw.githubusercontent.com/mozilla/twemoji-colr/c0460fdb2654dee584e75c4913bfa9fd2f873338/LICENSE.md",
+        "64419edc28e9163204c3be73f835a8dfc34cd6c9b8f7d067bb685f119f839a99",
     ),
 )
 NOTICE_TEXT = f"""# Third-party notices
 
-This package bundles the unmodified prebuilt sing-box dashboard from
-https://github.com/SagerNet/sing-box-dashboard
+This package bundles the unmodified prebuilt Yacd-meta dashboard, the default
+UI that sing-box downloads for `experimental.clash_api` when `external_ui` is
+empty: https://github.com/MetaCubeX/Yacd-meta
 
 - gh-pages build commit: {PAGES_COMMIT}
-- built from source commit: {SOURCE_COMMIT}
-- license: GPL-3.0-or-later with the upstream name-use clause for derivative
-  works (see LICENSE); the files are not renamed or patched.
-- bundled font license: licenses/NotoColorEmoji-OFL.txt inside the dashboard.
+- deployed from master commit: {SOURCE_COMMIT} (5 commits after v0.8.0)
+- The MetaCubeX/Yacd-meta repository carries no license file of its own. It is a
+  fork of haishanh/yacd, which is MIT licensed; that license (LICENSE, pinned to
+  haishanh/yacd commit {UPSTREAM_COMMIT}) is included here.
+- The dashboard bundles color-emoji fonts (twemoji*.woff2); the Mozilla
+  twemoji-colr license is included as Twemoji-Mozilla-LICENSE.md.
 """
 
 
@@ -70,8 +76,6 @@ def extract(archive, destination):
         entry = paths.get(Path("index.html"))
         if entry is None or entry.is_dir() or entry.file_size == 0:
             raise ValueError("missing dashboard file index.html")
-        if any(FORBIDDEN in path.parts for path in paths):
-            raise ValueError(f"dashboard archive must not contain {FORBIDDEN}")
 
         for path, entry in paths.items():
             target = destination / path
@@ -87,12 +91,12 @@ def extract(archive, destination):
 def stage(destination):
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
-        archive = temporary / "dashboard.zip"
+        archive = temporary / "clash-ui.zip"
         download(ARCHIVE_URL, ARCHIVE_SHA256, archive)
         for name, url, sha256 in LICENSES:
             download(url, sha256, temporary / name)
-        assets = destination / "dashboard"
-        licenses = destination / "dashboard-licenses"
+        assets = destination / "clash-ui"
+        licenses = destination / "clash-ui-licenses"
         assets.mkdir()
         licenses.mkdir()
         extract(archive, assets)

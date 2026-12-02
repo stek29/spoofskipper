@@ -47,7 +47,7 @@ mkdir "$package_dir/src"
 install -m755 "$binary_dir/spoofskipper" "$binary_dir/spoofskipper-capture-cleanup" "$package_dir/src/"
 install -Dm644 "$repo/engine/LICENSE" "$package_dir/src/LICENSE"
 if [[ $# == 5 ]]; then
-    python3 "$repo/openwrt/stage-dashboard.py" "$package_dir/src"
+    python3 "$repo/openwrt/stage-clash-ui.py" "$package_dir/src"
 fi
 
 export LC_ALL=C SOURCE_DATE_EPOCH="$epoch" SPOOFSKIPPER_VERSION="$version"
