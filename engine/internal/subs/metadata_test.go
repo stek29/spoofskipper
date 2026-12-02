@@ -19,7 +19,10 @@ func TestMetadataFieldsAndBounds(t *testing.T) {
 		exceeded                                         *bool
 	}{
 		{name: "missing"},
-		{name: "zero", header: "upload=0; download=0; total=0; expire=0", upload: u64(0), download: u64(0), total: u64(0), used: u64(0), remaining: u64(0), expiry: u64(0), exceeded: boolean(false)},
+		{name: "unlimited with zero usage", header: "upload=0; download=0; total=0; expire=0", upload: u64(0), download: u64(0), total: u64(0), used: u64(0), expiry: u64(0), exceeded: boolean(false)},
+		{name: "unlimited with usage", header: "upload=5; download=7; total=0", upload: u64(5), download: u64(7), total: u64(0), used: u64(12), exceeded: boolean(false)},
+		{name: "unlimited with unknown usage", header: "total=0", total: u64(0), exceeded: boolean(false)},
+		{name: "unknown total with usage", header: "upload=5; download=7", upload: u64(5), download: u64(7), used: u64(12)},
 		{name: "partial", header: "download=5; expire=1900000000", download: u64(5), expiry: u64(1900000000)},
 		{name: "exceeded", header: "upload=5; download=7; total=10", upload: u64(5), download: u64(7), total: u64(10), used: u64(12), remaining: u64(0), exceeded: boolean(true)},
 		{name: "sum overflow", header: "upload=18446744073709551615; download=1; total=10", upload: u64(math.MaxUint64), download: u64(1), total: u64(10)},
@@ -38,6 +41,25 @@ func TestMetadataFieldsAndBounds(t *testing.T) {
 				t.Fatalf("got %#v, want %#v", got, want)
 			}
 		})
+	}
+}
+
+func TestSnapshotStatusRecalculatesCachedUnlimitedQuota(t *testing.T) {
+	var snapshot Snapshot
+	if err := json.Unmarshal([]byte(`{"metadata":{
+		"upload_bytes":5,"download_bytes":7,"total_bytes":0,
+		"used_bytes":12,"remaining_bytes":0,"quota_exceeded":true
+	}}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+
+	got := SnapshotStatus(Spec{}, &snapshot)
+	want := &Metadata{
+		UploadBytes: u64(5), DownloadBytes: u64(7), TotalBytes: u64(0),
+		UsedBytes: u64(12), QuotaExceeded: boolean(false),
+	}
+	if !got.Cached || !reflect.DeepEqual(got.Metadata, want) {
+		t.Fatalf("cached quota = %#v; want %#v", got.Metadata, want)
 	}
 }
 

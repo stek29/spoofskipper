@@ -145,6 +145,34 @@ func TestDashboardProviderStatus(t *testing.T) {
 	}
 }
 
+func TestDashboardProviderQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name, metadata, summary, limit, remaining string
+		exceeded                                  bool
+	}{
+		{"unlimited with usage", `"used_bytes":12,"total_bytes":0,"remaining_bytes":null,"quota_exceeded":false`,
+			"12 B / Unlimited", "Unlimited", "Unlimited", false},
+		{"unlimited with zero usage", `"used_bytes":0,"total_bytes":0,"remaining_bytes":null,"quota_exceeded":false`,
+			"0 B / Unlimited", "Unlimited", "Unlimited", false},
+		{"unknown total", `"used_bytes":12,"total_bytes":null,"remaining_bytes":null,"quota_exceeded":null`,
+			"12 B / -", `<span title="- bytes">-</span>`, `<span title="- bytes">-</span>`, false},
+		{"finite exceeded", `"used_bytes":12,"total_bytes":10,"remaining_bytes":0,"quota_exceeded":true`,
+			"12 B / 10 B", `<span title="10 bytes">10 B</span>`, `<span title="0 bytes">0 B</span>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := renderDashboardFixture(t, `{"providers":[{"metadata":{`+tc.metadata+`}}]}`)
+			for _, want := range []string{"<td>" + tc.summary, "limit: " + tc.limit, "Remaining: " + tc.remaining} {
+				if !strings.Contains(page, want) {
+					t.Errorf("missing quota display %q", want)
+				}
+			}
+			if strings.Contains(page, "Quota exceeded") != tc.exceeded {
+				t.Errorf("expected quota exceeded badge presence to be %t", tc.exceeded)
+			}
+		})
+	}
+}
+
 func TestDashboardMetadataFormatting(t *testing.T) {
 	for _, test := range []struct {
 		input any
