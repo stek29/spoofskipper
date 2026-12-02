@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package recovery owns Linux capture leases and their nft and policy-routing
-// objects. It can recover them without loading the capture policy compiler.
+// Package recovery owns Linux capture leases and their nf_tables and policy-routing
+// objects, using netlink directly. It can recover them without loading the capture policy compiler.
 package recovery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,16 +13,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strings"
 
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/nfnl"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/rtnl"
 	"github.com/stek29/spoofskipper/engine/internal/state"
 )
 
 type Owner struct {
-	guard   *os.File
-	path    string
-	lease   Lease
-	Command commandFunc
+	guard  *os.File
+	path   string
+	lease  Lease
+	Kernel Kernel
 }
 
 func LeasePath(socket string) string {
@@ -31,31 +31,19 @@ func LeasePath(socket string) string {
 }
 
 func New(socket string) *Owner {
-	return &Owner{path: LeasePath(socket), Command: run}
+	return &Owner{path: LeasePath(socket), Kernel: netKernel{}}
 }
 
 func (b *Owner) Lease() Lease { return b.lease }
 
-type Table struct {
-	Name, Comment string
-	Flags         []string
-	Handle        uint64
-}
-
 func (b *Owner) tables(ctx context.Context) (map[string]Table, error) {
-	raw, err := b.Command(ctx, "", "nft", "-j", "list", "tables", "inet")
+	list, err := b.Kernel.Tables(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var listing struct{ Nftables []struct{ Table *Table } }
-	if json.Unmarshal(raw, &listing) != nil || listing.Nftables == nil {
-		return nil, errors.New("invalid nft table inventory")
-	}
 	result := map[string]Table{}
-	for _, obj := range listing.Nftables {
-		if t := obj.Table; t != nil {
-			result[t.Name] = *t
-		}
+	for _, t := range list {
+		result[t.Name] = t
 	}
 	return result, nil
 }
@@ -67,7 +55,7 @@ func (b *Owner) OwnedTables(ctx context.Context, owned bool) (map[string]Table, 
 	slots := map[string]Table{}
 	for _, slot := range []string{"a", "b"} {
 		if t, ok := all[b.lease.TableName(slot)]; ok {
-			if !owned || t.Handle == 0 || t.Comment != "ss-owner-"+b.lease.Token {
+			if !owned || t.Handle == 0 || t.Flags != 0 || t.Comment != "ss-owner-"+b.lease.Token {
 				return nil, errors.New("capture nft table name collision")
 			}
 			slots[slot] = t
@@ -75,10 +63,9 @@ func (b *Owner) OwnedTables(ctx context.Context, owned bool) (map[string]Table, 
 	}
 	return slots, nil
 }
-func RemoveTable(t Table) string { return fmt.Sprintf("delete table inet handle %d\n", t.Handle) }
-func (b *Owner) Transaction(ctx context.Context, script string) error {
-	_, err := b.Command(ctx, script, "nft", "-f", "-")
-	return err
+func RemoveTable(t Table) nfnl.Op { return nfnl.DeleteTable(t.Handle) }
+func (b *Owner) Transaction(ctx context.Context, ops ...nfnl.Op) error {
+	return b.Kernel.Apply(ctx, ops, true)
 }
 
 var errLeaseBusy = errors.New("capture lease has a live owner")
@@ -184,15 +171,15 @@ func (b *Owner) Close(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var drops strings.Builder
+	var drops []nfnl.Op
 	for _, slot := range []string{"a", "b"} {
 		t, ok := all[b.lease.TableName(slot)]
 		if ok && t.Comment == "ss-owner-"+b.lease.Token && t.Handle != 0 {
-			drops.WriteString(RemoveTable(t))
+			drops = append(drops, RemoveTable(t))
 		}
 	}
-	if drops.Len() > 0 {
-		if err := b.Transaction(ctx, drops.String()); err != nil {
+	if len(drops) > 0 {
+		if err := b.Transaction(ctx, drops...); err != nil {
 			return err
 		}
 	}
@@ -206,7 +193,7 @@ func (b *Owner) Close(ctx context.Context) error {
 		}
 	}
 	var cleanupErr error
-	for _, family := range []string{"-4", "-6"} {
+	for _, family := range []byte{rtnl.AFInet, rtnl.AFInet6} {
 		for _, kind := range []string{"rule", "route"} {
 			cleanupErr = errors.Join(cleanupErr, b.cleanObject(ctx, RouteObject{family, kind}))
 		}

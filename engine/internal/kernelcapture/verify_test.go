@@ -1,66 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package kernelcapture
 
 import (
-	"strings"
+	"slices"
 	"testing"
+
+	"github.com/stek29/spoofskipper/engine/internal/capture"
+	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/nfnl"
 )
 
-func TestLiteralSetOrderInVerification(t *testing.T) {
-	const members = `"br-lan","wghome"`
-	const reversed = `"wghome","br-lan"`
-	const match = `{"match":{"op":"==","left":{"meta":{"key":"iifname"}},"right":{"set":[` + members + `]}}}`
-	const jump = `{"jump":{"target":"classify"}}`
-	const hook = `{"chain":"ingress","expr":[` + match + `,` + jump + `]}`
-	const first = `{"chain":"classify","comment":"first","expr":[` + match + `,{"return":null}]}`
-	const second = `{"chain":"classify","comment":"second","expr":[{"return":null}]}`
-	const echo = `{"nftables":[{"add":{"rule":` + first + `}},{"add":{"rule":` + second + `}},{"add":{"rule":` + hook + `}}]}`
-	const inventory = `{"nftables":[
-		{"table":{"name":"capture","comment":"ss-owner-test"}},
-		{"counter":{"name":"captured","packets":1}},
-		{"chain":{"name":"classify"}},
-		{"chain":{"name":"owner_test"}},
-		{"chain":{"name":"ingress","hook":"prerouting","type":"filter","prio":-99,"policy":"accept"}},
-		{"set":{"name":"lease","type":"nf_proto","timeout":60,"flags":["timeout"],"elem":[
-			{"elem":{"val":2,"expires":60}},{"elem":{"val":10,"expires":60}}]}},
-		{"rule":` + first + `},{"rule":` + second + `},{"rule":` + hook + `}]}`
-
-	program := &program{
-		table:     "capture",
-		token:     "test",
-		rules:     []string{"first", "second"},
-		hookRules: map[string][32]byte{},
+func liveInventory(t *testing.T, p *program, ingress ...string) *nfnl.Inventory {
+	t.Helper()
+	inv := &nfnl.Inventory{
+		Table:   nfnl.Table{Name: p.table, Comment: "ss-owner-" + p.token},
+		Objects: []nfnl.Object{{Name: "captured", Type: 1, Packets: 7}},
+		Chains: []nfnl.Chain{{Name: "classify"}, {Name: "owner_" + p.token},
+			{Name: "ingress", Type: "filter", Hooked: true, Hook: 0, Prio: -99, Policy: 1}},
+		Sets: []nfnl.SetInfo{
+			{Name: "lease", KeyType: nfnl.TypeNFProto, KeyLn: 1, Flags: 0x10, TimeoutMs: 60000,
+				Elems: []nfnl.ElemInfo{{Key: []byte{2}, Expires: 59000}, {Key: []byte{10}, Expires: 58000}}},
+			{Name: "ingress", KeyType: nfnl.TypeIFName, KeyLn: 16},
+		},
 	}
-	if err := program.recordEcho([]byte(echo), true); err != nil {
+	for _, n := range ingress {
+		inv.Sets[1].Elems = append(inv.Sets[1].Elems, nfnl.ElemInfo{Key: ifnameKey(n)})
+	}
+	for _, r := range p.compiled {
+		inv.Rules = append(inv.Rules, nfnl.Rule{Chain: "classify", Comment: r.label, Exprs: r.exprs})
+	}
+	h := p.hooks["ingress"]
+	inv.Rules = append(inv.Rules, nfnl.Rule{Chain: "ingress", Comment: h.label, Exprs: h.exprs})
+	return inv
+}
+
+func TestIngressSetOrderInVerification(t *testing.T) {
+	plan := &capture.Plan{Host: capture.Host{IngressInterfaces: []string{"br-lan", "wghome"}, Mark: 1, Mask: 1}, Rules: []capture.Rule{
+		{Destination: prefixes("192.0.2.0/24"), Match: []capture.Match{{}}},
+		{Destination: prefixes("198.51.100.0/24"), Match: []capture.Match{{Network: "udp"}}},
+	}}
+	p, _, err := build(plan, "capture", "test")
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	for _, test := range []struct {
-		name   string
-		actual string
-		equal  bool
+	base := liveInventory(t, p, "br-lan", "wghome")
+	if err := p.verify(base, true); err != nil {
+		t.Fatal(err)
+	}
+	want := inventoryDigest(base)
+	for _, tc := range []struct {
+		name  string
+		edit  func(*nfnl.Inventory)
+		equal bool
 	}{
-		{"reordered literal sets", strings.ReplaceAll(inventory, members, reversed), true},
-		{"different member", strings.Replace(inventory, members, `"br-lan","guest"`, 1), false},
-		{"missing member", strings.ReplaceAll(inventory, members, `"br-lan"`), false},
-		{"reordered statements", strings.Replace(inventory, match+`,`+jump, jump+`,`+match, 1), false},
-		{"reordered rules", strings.Replace(inventory, first+`},{"rule":`+second, second+`},{"rule":`+first, 1), false},
+		{"reordered interface set", func(i *nfnl.Inventory) { slices.Reverse(i.Sets[1].Elems) }, true},
+		{"different member", func(i *nfnl.Inventory) { i.Sets[1].Elems[1] = nfnl.ElemInfo{Key: ifnameKey("guest")} }, false},
+		{"missing member", func(i *nfnl.Inventory) { i.Sets[1].Elems = i.Sets[1].Elems[:1] }, false},
+		{"reordered rules", func(i *nfnl.Inventory) { i.Rules[0], i.Rules[1] = i.Rules[1], i.Rules[0] }, false},
+		{"reordered statements", func(i *nfnl.Inventory) {
+			e := slices.Clone(i.Rules[0].Exprs)
+			e[0], e[1] = e[1], e[0]
+			i.Rules[0].Exprs = e
+		}, false},
+		{"counter and lease noise", func(i *nfnl.Inventory) { i.Objects[0].Packets = 99; i.Sets[0].Elems[0].Expires = 1 }, true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := program.verifyInventory([]byte(test.actual), true); (err == nil) != test.equal {
-				t.Fatalf("inventory verification: %v, want equal %v", err, test.equal)
+		t.Run(tc.name, func(t *testing.T) {
+			inv := liveInventory(t, p, "br-lan", "wghome")
+			tc.edit(inv)
+			if err := p.verify(inv, true); (err == nil) != tc.equal {
+				t.Fatalf("verification: %v, want ok %v", err, tc.equal)
 			}
-			for _, live := range []bool{false, true} {
-				want, err := inventoryDigest([]byte(inventory), live)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := inventoryDigest([]byte(test.actual), live)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if (got == want) != test.equal {
-					t.Errorf("inventory digests equal = %v, want %v (live=%v)", got == want, test.equal, live)
-				}
+			if (inventoryDigest(inv) == want) != tc.equal {
+				t.Fatalf("digest equality, want %v", tc.equal)
 			}
 		})
 	}
