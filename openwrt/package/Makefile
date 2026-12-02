@@ -21,7 +21,7 @@ define Package/spoofskipper
   URL:=https://github.com/stek29/spoofskipper
   # Resolve these runtime dependencies on the router. The SDK packages two
   # prebuilt static executables and does not need to rebuild the kernel feed.
-  EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),nftables-json (>=0),ip (>=0)
+  EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),kmod-nft-core (>=0)
 endef
 
 define Package/spoofskipper/description

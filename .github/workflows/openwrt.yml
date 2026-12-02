@@ -85,11 +85,11 @@ jobs:
           grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/package-metadata.txt"
           "$apk_tool" adbdump "$output_dir/spoofskipper-ui-$PACKAGE_VERSION-r1.apk" > "$output_dir/ui-package-metadata.txt"
           grep -Eq '^ *arch: noarch$' "$output_dir/ui-package-metadata.txt"
-          for dependency in ca-bundle ip kmod-tun nftables-json; do
+          for dependency in ca-bundle kmod-nft-core kmod-tun; do
             grep -qE "^ *- $dependency(>|=|$)" "$output_dir/package-metadata.txt"
           done
-          if grep -qE '^ *- ip-(full|tiny)(>|=|$)' "$output_dir/package-metadata.txt"; then
-            echo 'The APK must accept either installed ip provider' >&2
+          if grep -qE '^ *- (ip|ip-full|ip-tiny|nftables-json|nftables-nojson)(>|=|$)' "$output_dir/package-metadata.txt"; then
+            echo 'Capture uses netlink; the APK must not depend on ip or nft userland' >&2
             exit 1
           fi
           (
