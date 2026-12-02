@@ -4,6 +4,7 @@ on:
     paths: &paths
       - 'engine/**'
       - 'config/sing/*.jsonnet'
+      - '.env'
       - '.github/workflows/engine.yml'
   pull_request:
     paths: *paths
