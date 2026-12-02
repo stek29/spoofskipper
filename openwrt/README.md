@@ -221,8 +221,12 @@ esac
 ```
 
 The engine's own probe connections leave through the router's normal output
-path, so mwan3's default policy decides which WAN they use; probes therefore
-measure the WAN that mwan3 currently prefers for router-originated traffic.
+path, so mwan3's default policy decides which WAN each one uses. With a
+load-balancing policy (for example mwan3's `balanced`), consecutive probes can
+leave through different WANs, so a candidate's scores mix both uplinks.
+`rebench` discards stale samples after a WAN change but does not separate
+scores per WAN; only a failover-style default policy makes probes measure a
+single uplink.
 
 ## Building
 
