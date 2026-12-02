@@ -40,12 +40,13 @@ func TestProviderStatusActivationFailureAndSupersession(t *testing.T) {
 		fmt.Fprint(w, "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:12345#fixture")
 	}))
 	t.Cleanup(provider.Close)
+	fastBootstrapBackoff(t, 0.01, 0.02)
 	source := func(invalid bool) string {
 		outbound := "subscriptions.outbounds"
 		if invalid {
 			outbound = "[{type:'unknown-protocol',tag:'invalid'}]"
 		}
-		return fmt.Sprintf(`{schema_version:1,providers:{subscriptions:[{prefix:'provider',url:%q,headers:{'X-Hwid':'private-hwid'}}]},runtime:{bootstrap_backoff_seconds:0.01,bootstrap_backoff_max_seconds:0.02},sing_box(subscriptions)::{outbounds:%s}}`, provider.URL+"?token=private-token", outbound)
+		return fmt.Sprintf(`{schema_version:1,providers:{subscriptions:[{prefix:'provider',url:%q,headers:{'X-Hwid':'private-hwid'}}]},sing_box(subscriptions)::{outbounds:%s}}`, provider.URL+"?token=private-token", outbound)
 	}
 	s, write := startServiceFixture(t, directRevision("initial"), nil)
 	waitService(t, s, func(status Status) bool { return status.Running && !status.Refreshing })

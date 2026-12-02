@@ -57,10 +57,11 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	_, port, _ := net.SplitHostPort(provider.Listener.Addr().String())
+	fastBootstrapBackoff(t, 0.01, 300)
 	source := func(resolver string) string {
 		return fmt.Sprintf(`{
   schema_version: 1,
-  runtime: { egress: { mode: 'system', dns_server: %q }, bootstrap_backoff_seconds:0.01 },
+  runtime: { egress: { mode: 'system', dns_server: %q } },
   providers: { subscriptions: [{prefix:'test',url:%q,headers:{'X-Hwid':'fixture','X-Custom':'test-value'}}] },
   sing_box(subscriptions):: assert std.length(subscriptions.outbounds) > 0; {
     outbounds: [{type:'direct',tag:'direct'}] + subscriptions.outbounds,

@@ -55,7 +55,7 @@ func TestLoadBuildAndVerify(t *testing.T) {
 	    provider_weights: {primary: 1.5},
 	    selector_priorities: {choice: [['primary'], ['static']]},
 	  },
-	  probes: {enabled: true, probe_workers: 2},
+	  probes: {enabled: true},
 	  runtime: {dashboard_listen: '127.0.0.1:19090'},
 	  sing_box(subscriptions):: {
 	    outbounds: subscriptions.outbounds + [
@@ -68,7 +68,7 @@ func TestLoadBuildAndVerify(t *testing.T) {
 	  },
 	}`)
 	g := loadFixture(t, dir, "")
-	if g.Settings.RefreshSeconds != 89 || g.Settings.ProbeWorkers != 2 || !g.Settings.ProbesEnabled ||
+	if g.Settings.RefreshSeconds != 89 || !g.Settings.ProbesEnabled ||
 		g.Settings.ProviderWeights["primary"] != 1.5 || g.Settings.DashboardListen != "127.0.0.1:19090" ||
 		!reflect.DeepEqual(g.Settings.SelectorPriorities["choice"], [][]string{{"primary"}, {"static"}}) {
 		t.Fatal("metadata mismatch")
@@ -218,7 +218,9 @@ func TestStrictMetadata(t *testing.T) {
 		`{ ` + rest + `selection: {selector_provider_weights: {choice: {'secret-fixture': null}}}}`,
 		`{ ` + rest + `selection: {managed_selectors: ['choice']}}`,
 		`{ ` + rest + `probes: {probes_enabled: true}}`,
-		`{ ` + rest + `probes: {probe_timeout: 16}}`,
+		`{ ` + rest + `probes: {probe_timeout: 10}}`,
+		`{ ` + rest + `runtime: {shutdown_timeout: 10}}`,
+		`{ ` + rest + `selection: {throughput_rotation_seconds: 800}}`,
 		`{ ` + rest + `probes: {probe_ca_bundle: 'secret-fixture'}}`,
 		`{ ` + rest + `providers: {refresh_seconds: null}}`,
 		`{ ` + rest + `providers: {subscriptions: [null]}}`,

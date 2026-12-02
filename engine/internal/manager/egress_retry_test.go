@@ -26,10 +26,11 @@ func TestSystemEgressRetainsProviderAfterActivationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
+	fastBootstrapBackoff(t, 0.1, 0.1)
 	failed := make(chan struct{}, 1)
 	cfg := fmt.Sprintf(`{
       schema_version:1,
-      runtime:{egress:{mode:'system',dns_server:'127.0.0.1:53'},bootstrap_backoff_seconds:0.1,bootstrap_backoff_max_seconds:0.1},
+      runtime:{egress:{mode:'system',dns_server:'127.0.0.1:53'}},
       providers:{subscriptions:[{prefix:'fixture',url:%q}]},
       sing_box(subscriptions):: {
         inbounds:[{type:'mixed',tag:'fixture',listen:'127.0.0.1',listen_port:%d}],
