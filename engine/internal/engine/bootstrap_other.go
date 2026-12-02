@@ -6,7 +6,6 @@ package engine
 
 import (
 	"errors"
-	"net"
 	"syscall"
 )
 
@@ -15,8 +14,4 @@ func socketMarkControl(mark uint32) (func(string, string, syscall.RawConn) error
 		return nil, errors.New("bootstrap socket marks require Linux")
 	}
 	return nil, nil
-}
-
-func BootstrapDialer(mark uint32) (*net.Dialer, error) {
-	return nil, errors.New("bootstrap routing requires Linux")
 }

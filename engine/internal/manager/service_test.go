@@ -61,6 +61,7 @@ func TestServicePreservesHeadersAndRejectsRedirectLeak(t *testing.T) {
 	write(filepath.Join(stateDir, "sing.json"), []byte(`{"outbounds":[{"type":"direct","tag":"direct"}]}`))
 	write(filepath.Join(configDir, "staged.jsonnet"), []byte(`{
   schema_version: 1,
+  runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},
   providers: import "specs.json",
   sing_box(subscriptions):: {outbounds: [{type:'direct',tag:'direct'}] + subscriptions.outbounds},
 }`))
@@ -145,7 +146,7 @@ func TestServiceRevokesBeforeFetchingAndGrantsAfterActivation(t *testing.T) {
 	t.Cleanup(provider.Close)
 	s, write := startServiceFixture(t, fmt.Sprintf(`{
   schema_version:1,
-  runtime:{dashboard_listen:%q},
+  runtime:{dashboard_listen:%q,egress:{mode:'system',dns_server:'192.0.2.53:53'}},
   probes:{enabled:true,probe_urls:['https://127.0.0.1:1/probe'],uplink_urls:[]},
   selection:{managed_selectors:['main']},
   sing_box(subscriptions)::{outbounds:[
@@ -162,7 +163,7 @@ func TestServiceRevokesBeforeFetchingAndGrantsAfterActivation(t *testing.T) {
 
 	write(fmt.Sprintf(`{
   schema_version:1,
-  runtime:{dashboard_listen:%q},
+  runtime:{dashboard_listen:%q,egress:{mode:'system',dns_server:'192.0.2.53:53'}},
   providers:{subscriptions:[{prefix:'next',url:%q}]},
   sing_box(subscriptions)::{outbounds:[{type:'unknown-protocol',tag:'changed'}]},
 }`, nextAddr, provider.URL))
@@ -195,7 +196,7 @@ func TestServiceRevokesBeforeFetchingAndGrantsAfterActivation(t *testing.T) {
 
 	write(fmt.Sprintf(`{
   schema_version:1,
-  runtime:{dashboard_listen:%q},
+  runtime:{dashboard_listen:%q,egress:{mode:'system',dns_server:'192.0.2.53:53'}},
   sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}]},
 }`, nextAddr))
 	if err := s.Request("reload"); err != nil {
@@ -238,6 +239,7 @@ func TestServiceDiscardsChangedSourceDuringFetch(t *testing.T) {
 	waitService(t, s, func(status Status) bool { return status.Running && !status.Refreshing })
 	write(fmt.Sprintf(`{
   schema_version:1,
+  runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},
   providers:{subscriptions:[{prefix:'superseded',url:%q}]},
   sing_box(subscriptions)::{outbounds:subscriptions.outbounds + [{type:'direct',tag:'stale-route'}]},
 }`, provider.URL))
@@ -265,7 +267,7 @@ func TestServiceDiscardsChangedSourceDuringFetch(t *testing.T) {
 }
 
 func directRevision(tag string) string {
-	return fmt.Sprintf(`{schema_version:1,sing_box(subscriptions)::{outbounds:[{type:'direct',tag:%q}]}}`, tag)
+	return fmt.Sprintf(`{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(subscriptions)::{outbounds:[{type:'direct',tag:%q}]}}`, tag)
 }
 
 func startServiceFixture(t *testing.T, source string, log func(string, map[string]any)) (*Service, func(string)) {

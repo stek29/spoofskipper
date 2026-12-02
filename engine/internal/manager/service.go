@@ -294,12 +294,10 @@ func (s *Service) Run(parent context.Context) (runErr error) {
 				continue
 			}
 			var permit refreshEgress
-			if egress.SystemRouting() {
-				permit.dialer, permit.err = engine.SystemBootstrapDialer(egress)
-				if permit.err != nil {
-					job.proceed <- permit
-					continue
-				}
+			permit.dialer, permit.err = engine.SystemBootstrapDialer(egress)
+			if permit.err != nil {
+				job.proceed <- permit
+				continue
 			}
 			if !recoveryAttempted {
 				lifecycle.Factory = coreFactory{ctx: coreCtx, egress: egress}
@@ -479,6 +477,9 @@ func (s *Service) startRefresh(ctx context.Context, attempts map[string]time.Tim
 		if err == nil {
 			err = generation.Verify()
 		}
+		if err == nil && !generation.Settings.Egress.SystemRouting() {
+			err = errEgressRequired
+		}
 		if err != nil {
 			metadata <- nil
 			job.result <- &prepared{err: err}
@@ -511,23 +512,7 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 		result.err = err
 		return result
 	}
-	var dial func(context.Context, string, string) (net.Conn, error)
-	if egress.dialer != nil {
-		dial = egress.dialer.DialContext
-	} else if egress.core != nil {
-		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return egress.core.DialContext(ctx, engine.UplinkTag, network, address)
-		}
-	} else {
-		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			d, err := engine.BootstrapDialer(0)
-			if err != nil {
-				return nil, err
-			}
-			return d.DialContext(ctx, network, address)
-		}
-	}
-	transport := &http.Transport{DialContext: dial, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: egress.dialer.DialContext, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
 	if err != nil {

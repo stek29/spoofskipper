@@ -28,7 +28,7 @@ func writeTestProviders(t *testing.T, dir, base string, names ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := `{schema_version:1, providers:{subscriptions:` + string(raw) + `},
+	data := `{schema_version:1, runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}}, providers:{subscriptions:` + string(raw) + `},
 		sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}]}}`
 	if err := os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
