@@ -23,19 +23,16 @@ func (g *Generation) parseSections(sections map[string]any) error {
 	}
 	selection, err := metadataSection(sections, "selection", "managed_selectors", "provider_weights", "outbound_providers",
 		"selector_provider_weights", "selector_priorities", "shortlist_size", "provider_shortlist_sizes",
-		"throughput_rotation_seconds", "provider_rotation_seconds")
+		"provider_rotation_seconds")
 	if err != nil {
 		return err
 	}
-	probes, err := metadataSection(sections, "probes", "enabled", "gate_active_seconds", "gate_standby_seconds",
-		"throttle_seconds", "throughput_active_seconds", "throughput_shortlist_seconds", "probe_timeout",
-		"probe_stall_timeout", "throughput_seconds", "rate_cap_mbps", "throughput_skip_mib", "throughput_evidence_mib",
-		"throughput_max_mib", "probe_workers", "probe_urls", "uplink_urls", "probe_ca_bundle")
+	probes, err := metadataSection(sections, "probes", "enabled",
+		"probe_urls", "uplink_urls", "probe_ca_bundle")
 	if err != nil {
 		return err
 	}
-	runtime, err := metadataSection(sections, "runtime", "revision_timeout", "shutdown_timeout",
-		"bootstrap_backoff_seconds", "bootstrap_backoff_max_seconds", "dashboard_listen", "egress")
+	runtime, err := metadataSection(sections, "runtime", "revision_timeout", "dashboard_listen", "egress")
 	if err != nil {
 		return err
 	}

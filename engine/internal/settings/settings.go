@@ -30,30 +30,32 @@ const (
 	Margin                    = 1.15
 )
 
+// Fields tagged json:"-" are fixed tuning values: they take the defaults
+// below and are not accepted from configuration.
 type Settings struct {
 	Egress                     EgressPolicy                  `json:"egress,omitzero"`
 	RefreshSeconds             float64                       `json:"refresh_seconds"`
 	RevisionTimeout            float64                       `json:"revision_timeout"`
-	ShutdownTimeout            float64                       `json:"shutdown_timeout"`
-	BootstrapBackoffSeconds    float64                       `json:"bootstrap_backoff_seconds"`
-	BootstrapBackoffMaxSeconds float64                       `json:"bootstrap_backoff_max_seconds"`
-	GateActiveSeconds          float64                       `json:"gate_active_seconds"`
-	GateStandbySeconds         float64                       `json:"gate_standby_seconds"`
-	ThrottleSeconds            float64                       `json:"throttle_seconds"`
-	ThroughputActiveSeconds    float64                       `json:"throughput_active_seconds"`
-	ThroughputShortlistSeconds float64                       `json:"throughput_shortlist_seconds"`
-	ThroughputRotationSeconds  float64                       `json:"throughput_rotation_seconds"`
-	ProbeTimeout               float64                       `json:"probe_timeout"`
-	ProbeStallTimeout          float64                       `json:"probe_stall_timeout"`
-	ThroughputSeconds          float64                       `json:"throughput_seconds"`
-	RateCapMbps                float64                       `json:"rate_cap_mbps"`
-	ThroughputSkipMiB          float64                       `json:"throughput_skip_mib"`
-	ThroughputEvidenceMiB      float64                       `json:"throughput_evidence_mib"`
-	ThroughputMaxMiB           float64                       `json:"throughput_max_mib"`
+	ShutdownTimeout            float64                       `json:"-"`
+	BootstrapBackoffSeconds    float64                       `json:"-"`
+	BootstrapBackoffMaxSeconds float64                       `json:"-"`
+	GateActiveSeconds          float64                       `json:"-"`
+	GateStandbySeconds         float64                       `json:"-"`
+	ThrottleSeconds            float64                       `json:"-"`
+	ThroughputActiveSeconds    float64                       `json:"-"`
+	ThroughputShortlistSeconds float64                       `json:"-"`
+	ThroughputRotationSeconds  float64                       `json:"-"`
+	ProbeTimeout               float64                       `json:"-"`
+	ProbeStallTimeout          float64                       `json:"-"`
+	ThroughputSeconds          float64                       `json:"-"`
+	RateCapMbps                float64                       `json:"-"`
+	ThroughputSkipMiB          float64                       `json:"-"`
+	ThroughputEvidenceMiB      float64                       `json:"-"`
+	ThroughputMaxMiB           float64                       `json:"-"`
 	ShortlistSize              int                           `json:"shortlist_size"`
 	ProviderShortlistSizes     map[string]int                `json:"provider_shortlist_sizes"`
 	ProviderRotationSeconds    map[string]float64            `json:"provider_rotation_seconds"`
-	ProbeWorkers               int                           `json:"probe_workers"`
+	ProbeWorkers               int                           `json:"-"`
 	ProbesEnabled              bool                          `json:"probes_enabled"`
 	ManagedSelectors           []string                      `json:"managed_selectors"`
 	ProviderWeights            map[string]float64            `json:"provider_weights"`
@@ -66,7 +68,27 @@ type Settings struct {
 	DashboardListen            string                        `json:"dashboard_listen,omitempty"`
 }
 
+// Defaults returns the built-in settings, including the fixed tuning values.
 func Defaults() Settings {
+	s := defaults()
+	if override != nil {
+		override(&s)
+	}
+	return s
+}
+
+// override lets tests of other packages shorten fixed timings. It must be
+// set before any service starts and restored after it stops.
+var override func(*Settings)
+
+// OverrideDefaults adjusts Defaults for tests and returns a restore function.
+func OverrideDefaults(f func(*Settings)) (restore func()) {
+	previous := override
+	override = f
+	return func() { override = previous }
+}
+
+func defaults() Settings {
 	return Settings{
 		RefreshSeconds:             7200,
 		RevisionTimeout:            30,
@@ -186,10 +208,18 @@ func parse(values map[string]json.RawMessage) (Settings, error) {
 	s := Defaults()
 	fields := reflect.ValueOf(&s).Elem()
 	// Decode exact JSON names and reject null, which encoding/json can
-	// silently treat as the default or as a zero-valued map entry.
+	// silently treat as the default or as a zero-valued map entry. Fixed
+	// tuning fields and unknown names are rejected.
+	known := 0
 	for i := range fields.NumField() {
 		name, _, _ := strings.Cut(fields.Type().Field(i).Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
 		raw, present := values[name]
+		if present {
+			known++
+		}
 		if !present {
 			continue
 		}
@@ -199,6 +229,9 @@ func parse(values map[string]json.RawMessage) (Settings, error) {
 			}
 			return Settings{}, errInvalid
 		}
+	}
+	if known != len(values) {
+		return Settings{}, errInvalid
 	}
 	return s, nil
 }
@@ -255,26 +288,10 @@ func (s Settings) validate(hasDashboard bool) error {
 		}
 	}
 
-	for _, value := range []float64{
-		s.RefreshSeconds, s.RevisionTimeout, s.ShutdownTimeout, s.BootstrapBackoffSeconds,
-		s.BootstrapBackoffMaxSeconds, s.GateActiveSeconds, s.GateStandbySeconds, s.ThrottleSeconds,
-		s.ThroughputActiveSeconds, s.ThroughputShortlistSeconds, s.ThroughputRotationSeconds,
-		s.ProbeTimeout, s.ProbeStallTimeout, s.ThroughputSeconds, s.RateCapMbps,
-		s.ThroughputSkipMiB, s.ThroughputEvidenceMiB, s.ThroughputMaxMiB,
-	} {
-		if !positive(value) {
-			return errInvalid
-		}
-	}
-	if s.ShutdownTimeout < 0.001 || s.ShutdownTimeout > 3600 {
+	if !positive(s.RefreshSeconds) || !positive(s.RevisionTimeout) {
 		return errInvalid
 	}
-	if s.ProbeWorkers < 1 || s.ProbeWorkers > 4 || s.ShortlistSize < 1 || s.ShortlistSize > 1000 ||
-		s.ProbeTimeout > 15 || s.ThroughputSeconds > 4 {
-		return errInvalid
-	}
-	if s.ThroughputEvidenceMiB > s.ThroughputMaxMiB || s.ThroughputMaxMiB < 1 ||
-		s.ThroughputSkipMiB+s.ThroughputMaxMiB > 96 {
+	if s.ShortlistSize < 1 || s.ShortlistSize > 1000 {
 		return errInvalid
 	}
 	if len(s.ProbeURLs) == 0 || !distinct(s.ProbeURLs) || !distinct(s.UplinkURLs) {

@@ -3,9 +3,8 @@
 // Package render bounds Jsonnet evaluation and applies the manager's
 // structural rewrites to a sing-box configuration tree.
 //
-// It reproduces the Python manager's compiler.render, minus the parts that
-// only served the out-of-process core: the injected Clash API, the loopback
-// probe inbound with its routes, and the revision outbound.
+// The embedded core needs no injected Clash API, loopback probe inbound or
+// revision outbound, so none are added.
 package render
 
 import (
@@ -21,8 +20,7 @@ import (
 // ErrRenderFailed hides Jsonnet diagnostics, which may quote secrets.
 var ErrRenderFailed = errors.New("jsonnet render failed (diagnostics suppressed to protect secrets)")
 
-// Timeout bounds one Jsonnet evaluation, like the Python manager's 60 s
-// subprocess timeout.
+// Timeout bounds one Jsonnet evaluation.
 const Timeout = 60 * time.Second
 
 // ErrRenderTimeout reports an evaluation that exceeded Timeout.

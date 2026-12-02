@@ -44,8 +44,8 @@ func cmdSubs(args []string) error {
 	}
 }
 
-// logJSON prints events like the Python manager's log(): one JSON object per
-// line with "event" and the fields.
+// logJSON prints events as one JSON object per line with "event" and the
+// fields.
 func logJSON(out io.Writer) subs.Logger {
 	return func(event string, fields map[string]any) {
 		record := map[string]any{"event": event}
@@ -85,8 +85,8 @@ func cmdSubsRefresh(command string, args []string) error {
 	return providers.Commit(pending)
 }
 
-// cmdSubsParse runs everything after the fetch for one provider, so a parity
-// script can feed the same body to Python and Go.
+// cmdSubsParse runs everything after the fetch for one provider, so a saved
+// body can be parsed offline.
 func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("subs parse", flag.ContinueOnError)
 	var f renderFlags

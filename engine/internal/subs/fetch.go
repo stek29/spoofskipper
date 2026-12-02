@@ -41,9 +41,9 @@ var hwidHeaders = []string{"x-hwid-not-supported", "x-hwid-max-devices-reached",
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-// Fetch mirrors parser.fetch_url: provider headers on top of the defaults, an
-// HWID rejection check, a size cap and an overall deadline. The body is
-// decoded as UTF-8 with replacement and stripped like Python's str.strip.
+// Fetch applies provider headers on top of the defaults, an HWID rejection
+// check, a size cap and an overall deadline. The body is decoded as UTF-8
+// with replacement and stripped of surrounding whitespace.
 func (f Fetcher) Fetch(ctx context.Context, url string, headers map[string]string) (string, Metadata, error) {
 	ctx, cancel := context.WithTimeout(ctx, FetchDeadline)
 	defer cancel()

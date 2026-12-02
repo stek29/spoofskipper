@@ -8,8 +8,9 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
 
 ## Manager
 
-`spoofskipper serve` reads configuration from `/config` and stores state
-under `/data`. Use `-config-dir` and `-state-dir` to change those paths.
+`spoofskipper serve` reads configuration from `-config-dir` (default `/config`)
+and stores state under `-state-dir` (default `/data`). The OpenWrt package passes
+its own paths.
 It starts from the saved configuration when available. Eligible subscription
 changes replace proxy leaves and managed selector memberships together,
 preserving the core and its listeners. Other changes recreate the core,
@@ -197,11 +198,13 @@ before requesting reload.
 | Section | Contents |
 | --- | --- |
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
-| `selection` | `managed_selectors`, aliases, weights, priorities, rotation and shortlist policy |
-| `probes` | `enabled`, measurement endpoints, CA, timing and limits |
-| `runtime` | Dashboard address, revision timeout, bootstrap backoff, optional provider egress policy |
+| `selection` | `managed_selectors`, aliases, weights, priorities, per-provider rotation and shortlist policy |
+| `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
+| `runtime` | Dashboard address, revision timeout, optional provider egress policy |
 
-Omit metadata fields to use defaults. Engine metadata is validated before
+Omit metadata fields to use defaults. Probe timing, throughput budgets, worker
+counts, shutdown timeout and bootstrap backoff are fixed and rejected as
+unknown keys. Engine metadata is validated before
 provider fetches. The native builder receives merged `outbounds` and `groups`
 from saved or refreshed snapshots. With no subscriptions, it receives
 `{outbounds: [], groups: {}}`. Provider URLs and headers belong in the static
@@ -274,15 +277,13 @@ decoder refuses because the pinned core does not support them. Providers exclude
 xHTTP by default. The decoder also refuses links with certificate hashes
 (`pcs` or `pinSHA256`): sing-box supports public-key hashes, not certificate
 hashes. REALITY links requesting `pqv` verification are also refused because
-the embedded core cannot perform that server identity check. Well-formed link
-tags stay compatible with Python while
-outbound JSON can differ. The provider log records only warning counts.
+the embedded core cannot perform that server identity check. The provider log records only warning counts.
 HTTP links with paths are treated as web pages, including paths containing
 `@`; URL userinfo must encode reserved characters. Fallback transport options
 are checked against their final type, and concrete Hysteria fallback ports are
 normalized to the runtime's singleton-range format.
 Regexes use Go's
-`regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode as in Python; `\b`,
+`regexp` (RE2) with `\d`, `\w` and `\s` widened to Unicode; `\b`,
 lookarounds and backreferences are not supported. Templates support `{field}`
 only. Standalone `subs` commands fetch directly using the host's default
 routing.
@@ -352,76 +353,6 @@ live local-source updates, and reports core/kernel convergence in `status.captur
 Standalone `run` does not install capture. See the backend documentation for
 required privileges, egress configuration, update semantics, and offload limits.
 
-## Container image
-
-The **Engine image** workflow builds and smoke-tests the container on
-branches and pull requests. It publishes `ghcr.io/stek29/spoofskipper/engine`
-for Linux amd64 and arm64 on `master` after vet and race tests pass. CI checks
-that `ENGINE_IMAGE_TAG` in `.env` matches `VERSION_ENGINE` and the sing-box fork
-replacement version in `engine/go.mod`. Compose uses that checked tag, for
-example `v9-sb1.14.6-ss.1`.
-
-After testing changes to engine image inputs, bump `VERSION_ENGINE` and run
-`python3 scripts/engine-image-tag.py --write` from the repository root.
-
-The image contains the static Go binary and CA certificates. It starts `serve` by default, uses the existing `/config` and
-`/data` mount points, and provides `/reload` and `/refresh` as control socket
-clients. A TUN deployment still needs the container's existing network
-access and permissions.
-
-Build and check the image locally from `engine/`.
-
-```sh
-docker build -t spoofskipper-engine:local .
-docker run --rm --network none spoofskipper-engine:local version
-```
-
-## Migrate a legacy Go configuration
-
-Use the previous Go image with its matching legacy configuration and the
-published v1 candidate image. Start with quiesced config and state copies
-that include the saved provider snapshots. Migration needs the shipped
-legacy template from commit `06bc3a6` and matching inputs.
-
-From the repository root, stage the migration with two locally available
-images and a new output directory outside any Git checkout.
-
-```sh
-python3 scripts/migrate-engine-config.py \
-  --legacy-image "$LEGACY_ENGINE_IMAGE" \
-  --candidate-image "$CANDIDATE_ENGINE_IMAGE" \
-  --config-dir "$LEGACY_CONFIG_COPY" \
-  --state-dir "$LEGACY_STATE_COPY" \
-  --output-dir "$MIGRATION_OUTPUT"
-```
-
-The tool copies both inputs to owner-only `backup/` and checks a private
-staging tree. Both images run with networking disabled and read-only mounts.
-The tool converts the legacy provider and manager metadata, preserves supported
-private Jsonnet expressions as an optional site override, compares metadata
-and native renders, then runs the v1 managed `check`. The final `candidate/`
-appears on success. A failed validation retains the backup, reports only the
-failure stage and leaves the source files untouched. Run a retry with a new
-output directory. Two local executables can be used via `--legacy-binary` and
-`--candidate-binary` when assets resolve on the host. Use the image mode for
-configurations with absolute container paths.
-
-The tool preserves provider order and prefixes, headers and transforms. It
-omits legacy optional values that used null to select their default, and
-drops the obsolete `probe_port` and `clash_api_port` manager settings.
-Supported legacy snapshot imports and direct subscription extvar references
-in the site's override become explicit builder input. The tool rejects
-unsupported fields, imports outside the staged tree, and helpers that still
-require legacy subscription injection. Keep site overrides private until
-their contents are reviewed for publication.
-
-For cutover, keep the backup and legacy image available. Activate the
-published v1 image with the validated configuration, using its matching
-state copy. Verify DNS, capture, actual egress through representative
-selectors and restart recovery. Roll back by restoring the prior image with
-its matching configuration and state. A Python manager deployment also
-requires its saved image digest and deployment definition.
-
 ## Build and test
 
 ```sh
@@ -436,17 +367,15 @@ them. `with_gvisor` is needed by the WireGuard (WARP) endpoint.
 
 The Go tests cover rendering the shipped Jsonnet template from synthetic
 saved provider snapshots and parsing a subscription body from stdin. These
-tests run offline with no private configuration. From the repository root,
-run `python3 scripts/test_migrate_engine_config.py` for the migration tests.
+tests run offline with no private configuration.
 
 ## Native OpenWrt package
 
 The [OpenWrt packages](../openwrt/README.md) provide a signed ARM64 APK repository
 with procd supervision, independent capture cleanup, and separate durable state
-and volatile measurements. An optional `spoofskipper-ui` package supplies pinned
-Clash dashboard assets for local serving without a startup download.
-Installation does not configure router firewall or DNS policy.
-`make build-openwrt` omits only the separate native daemon API service, retaining
-Clash API/UI, DNS, all proxy protocols and userspace WARP. `make build` retains
-the full service registry. See the package documentation for persistent FakeIP
-routing and the router-specific build profile.
+and volatile measurements. An optional `spoofskipper-ui` package supplies the
+pinned official sing-box dashboard for serving by the native `api` service
+without a startup download. Installation does not configure router firewall or
+DNS policy. The APK uses the same `make build` as other targets, retaining the
+full service registry. See the package documentation for persistent FakeIP
+routing.

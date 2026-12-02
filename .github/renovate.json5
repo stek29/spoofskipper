@@ -89,7 +89,7 @@
       "ignoreUnstable": false,
       "allowedVersions": "/^v?\\d+\\.\\d+\\.\\d+-ss\\.\\d+$/",
       "prBodyNotes": [
-        "After tests pass, bump `VERSION_ENGINE` in `.env` and run `python3 scripts/engine-image-tag.py --write` to refresh the published image tag."
+        "After tests pass, bump `VERSION_ENGINE` in `.env` so the OpenWrt package version changes."
       ]
     },
     {

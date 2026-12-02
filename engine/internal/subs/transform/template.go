@@ -10,9 +10,8 @@ import (
 	"strings"
 )
 
-// Unicode versions of \d, \w and \s for use inside a character class: Python
-// matches them against any script, Go's regexp only against ASCII, and tags
-// are often Cyrillic.
+// Unicode versions of \d, \w and \s for use inside a character class: Go's
+// regexp matches them against ASCII only, while tags are often Cyrillic.
 var unicodeClasses = map[byte]string{'d': `\p{Nd}`, 'w': `\p{L}\p{N}_`, 's': `\s\p{Z}\x{85}`}
 
 // compileRegex compiles a subscription regex with Go's regexp (RE2), widening

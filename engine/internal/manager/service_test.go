@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/stek29/spoofskipper/engine/internal/settings"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,7 @@ import (
 )
 
 func TestServicePreservesHeadersAndRejectsRedirectLeak(t *testing.T) {
+	fastBootstrapBackoff(t, 0.01, 0.02)
 	var received, leaked atomic.Int64
 	var redirect atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Add(1) }))
@@ -60,7 +62,6 @@ func TestServicePreservesHeadersAndRejectsRedirectLeak(t *testing.T) {
 	write(filepath.Join(configDir, "staged.jsonnet"), []byte(`{
   schema_version: 1,
   providers: import "specs.json",
-  runtime: {bootstrap_backoff_seconds:0.01,bootstrap_backoff_max_seconds:0.02},
   sing_box(subscriptions):: {outbounds: [{type:'direct',tag:'direct'}] + subscriptions.outbounds},
 }`))
 	spec, _ := json.Marshal(map[string]any{"subscriptions": []any{map[string]any{"prefix": "test", "url": provider.URL + "?token=synthetic-token", "headers": map[string]string{"X-Hwid": "synthetic-hwid", "X-Custom": "synthetic-custom"}}}})
@@ -341,4 +342,12 @@ func assertListening(t *testing.T, addr string, want bool) {
 	if (err == nil) != want {
 		t.Fatalf("dashboard at %s: listening=%t, want %t", addr, err == nil, want)
 	}
+}
+
+// fastBootstrapBackoff shortens the fixed bootstrap retry timing for tests.
+func fastBootstrapBackoff(t *testing.T, backoff, limit float64) {
+	t.Helper()
+	t.Cleanup(settings.OverrideDefaults(func(s *settings.Settings) {
+		s.BootstrapBackoffSeconds, s.BootstrapBackoffMaxSeconds = backoff, limit
+	}))
 }

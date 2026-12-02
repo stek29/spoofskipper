@@ -27,7 +27,7 @@ core part - manages dns routing:
 - to be zapret'ed -- forwards to `unbound` running in `zapret` container in dns64 only mode
 - others -- forwarded to upstream resolver, returned as-is
 
-and runs tunnels themselves. it's expected that its `fakeip` range will be routed into the container somehow,
+and runs tunnels themselves. it's expected that its `fakeip` range will be routed to the engine host,
 so it can provide automatic tunneling of that address range
 
 ## how to run
@@ -38,9 +38,7 @@ The engine loads `config/sing/spoofskipper.jsonnet` from the configuration
 mount. That tracked entrypoint defines the site's versionable sing-box policy
 and explicitly imports `local-spoofskipper.jsonnet`. Create that ignored file
 with `{}` to use the shipped defaults. Add subscriptions, credentials and any
-private site overrides there. Existing installations should
-[stage and validate a migration](engine/README.md#migrate-a-legacy-go-configuration)
-before pairing the v1 config with the new image.
+private site overrides there.
 
 ```jsonnet
 // config/sing/local-spoofskipper.jsonnet
@@ -239,15 +237,6 @@ services:
         driver_opts:
           com.docker.network.endpoint.sysctls: >-
             net.ipv6.conf.IFNAME.accept_ra=2
-  sing-tun:
-    networks:
-      default:
-        ipv4_address: '192.168.1.3'
-        mac_address: '02:ca:fe:ba:be:03'
-        ipv6_address: 'fc00:::ca:feff:feba:be03'
-        driver_opts:
-          com.docker.network.endpoint.sysctls: >-
-            net.ipv6.conf.IFNAME.accept_ra=2
 
 networks:
   default:
@@ -262,15 +251,14 @@ networks:
         - subnet: 'fc00::/64'
 ```
 
-route `fakeip` and `nat64` ranges for corresponding containers on your network (static routes are enough)
+route the `nat64` range to the `zapret` container (and the engine's `fakeip` range to the engine host) on your network (static routes are enough)
 
 ### run
-The `sing-tun` service runs the Go engine with embedded sing-box. Its image tag
-combines the engine release counter and the pinned sing-box fork version, for
-example `v9-sb1.14.6-ss.1`. After testing engine image changes, bump
-`VERSION_ENGINE` in `.env` and run `python3 scripts/engine-image-tag.py --write`.
+The Go engine with embedded sing-box is no longer shipped as a container; install
+it natively from the signed APK repository (see below). The compose file runs only
+the `zapret`, `unbound` and `tayga` containers.
 
-The other images are built and published to GHCR from the pinned versions in
+These images are built and published to GHCR from the pinned versions in
 `.env`. Their tags combine the upstream revision and the local package version.
 
 ```sh
@@ -300,15 +288,6 @@ or with overrides:
 docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
 ```
 
-Use the engine's control socket from inside the container. `reload` rereads
-configuration and saved snapshots. `refresh` fetches subscriptions immediately.
-
-```sh
-docker compose exec sing-tun spoofskipper ctl status
-docker compose exec sing-tun spoofskipper ctl reload
-docker compose exec sing-tun spoofskipper ctl refresh
-```
-
 The optional static status page shows provider refreshes and reported quota,
 per-selector scores and decision rules, probe schedules, and passive traffic.
 Selector overviews stay concise; expand details for score evidence, probe
@@ -323,7 +302,7 @@ fallback; keep the configured proxy and DNS dependencies reachable.
 
 For native OpenWrt installation, use the [signed APK repository](openwrt/README.md).
 The engine package includes procd supervision; an optional UI package supplies
-local Clash dashboard assets. Router DNS, firewall and persistent FakeIP routing
+the official sing-box dashboard assets. Router DNS, firewall and persistent FakeIP routing
 require explicit configuration as described in the package documentation.
 
 ### finding a strategy

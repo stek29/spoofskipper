@@ -257,7 +257,7 @@ func (f coreFactory) Start(ctx context.Context, config *engine.PreparedConfig, p
 }
 
 func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
-	// Older saved Python configurations predate the dedicated direct outbound.
+	// Saved configurations without the dedicated direct outbound are accepted.
 	config, err := render.Decode(raw)
 	if err != nil {
 		return nil, err

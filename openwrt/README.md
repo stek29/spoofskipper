@@ -50,44 +50,53 @@ enabled. To update these packages, use `apk upgrade spoofskipper spoofskipper-ui
 Versioned releases retain their signed index, packages, checksums and build
 provenance so an older cached index still refers to available package bytes.
 
-## Local Clash dashboard
+## Local sing-box dashboard
 
-`spoofskipper-ui` installs pinned, checksum-verified Zashboard v3.22.0 assets at
-`/usr/share/spoofskipper/clash-ui` and includes its license. It does not enable
-the Clash controller, open a listener, or alter existing configuration. In the
-native sing-box configuration returned by your builder, set:
+`spoofskipper-ui` installs the official
+[sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) at
+`/usr/share/spoofskipper/dashboard`. The package pins the upstream `gh-pages`
+build `d77c2f016a7681aa1704e9f83c69139edb230c97` (built from source commit
+`3e4bf08e5bf5b9417cf9c36e5a2d5abcb21bdd34`), verifies its SHA-256 at build time,
+and ships it unmodified with its GPL-3.0-or-later license. It does not enable
+the API service, open a listener, or alter existing configuration. The dashboard
+is served by sing-box's native `api` service; in the configuration returned by
+your builder, add:
 
 ```json
 {
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "external_ui": "/usr/share/spoofskipper/clash-ui"
+  "services": [
+    {
+      "type": "api",
+      "listen": "::",
+      "listen_port": 9092,
+      "secret": "<secret>",
+      "dashboard": {"path": "/usr/share/spoofskipper/dashboard"}
     }
-  }
+  ]
 }
 ```
 
-The controller serves the dashboard at `/ui/` using installed files without a
-startup download. On first use, enter the actual controller address and configured
-secret in the dashboard's setup form; its prefilled loopback address may not be
-the address reachable from your browser. Choose listener access and authentication deliberately before
-exposing the controller beyond loopback. Upgrade package-owned UI files through
-APK, not the dashboard's online UI updater. An explicitly configured different
-`external_ui` directory continues to use native sing-box behavior. The manager's
-own status page remains embedded in the engine and does not need this package.
+The dashboard is then available at `http://<router>:9092/dashboard/`. Because
+the directory has no `.etag` file, sing-box treats it as user-provided: it serves
+the files as they are, never downloads or replaces them, and ignores dashboard
+update settings. The read-only `/usr/share` location is sufficient. Upgrade the
+UI through APK.
 
-This pinned Zashboard release supports sing-box; upstream displays a notice that
-future versions are ending that support. Its optional GitHub release check may
-make a browser request, but blocking that request does not prevent local use.
-Updating the UI pin requires rechecking sing-box compatibility.
+Always set a `secret`, and do not expose the listener beyond a trusted LAN
+without one; narrow `listen` (for example to the LAN address or `127.0.0.1`)
+and the firewall as appropriate. The dashboard controls routing and exposes
+connection data. The manager's own status page remains embedded in the engine
+and does not need this package.
 
-The APK uses `make -C engine build-openwrt`. This profile omits the native
-sing-box `services[].type: "api"` daemon management service. Clash API/UI,
-DNS, proxy protocols, gRPC transport, Jsonnet and userspace WireGuard remain
-available. Use the full `build` target for profiles requiring that separate API
-service. The cleanup executable links only the shared kernel-state recovery code,
-not the manager's configuration and capture compilers.
+`experimental.clash_api` remains available for other Clash-compatible clients,
+but no Clash dashboard is packaged. Updating the dashboard pin means changing the
+commits and checksums in `openwrt/stage-dashboard.py`.
+
+The APK uses `make -C engine build`, the same full build profile, so the native
+`services[].type: "api"` service, Clash API, DNS, proxy protocols, gRPC transport,
+Jsonnet and userspace WireGuard are all available. The cleanup executable links
+only the shared kernel-state recovery code, not the manager's configuration and
+capture compilers.
 
 Runtime dependencies are `ca-bundle`, `ip`, `kmod-tun`, and `nftables-json`.
 The virtual `ip` dependency accepts OpenWrt's `ip-tiny` or `ip-full`; an existing
@@ -170,9 +179,9 @@ service is re-registered with procd and restarts when its executable changes.
 
 The foreground supervisor forwards signals and runs ownership-checked capture
 cleanup after the engine exits. Cleanup also works independently of the main
-binary and respects a live owner's lock. The configured `runtime.shutdown_timeout`
+binary and respects a live owner's lock. The engine's fixed 10-second shutdown timeout
 bounds graceful engine shutdown; procd's external 20-second limit can shorten a
-higher configured value. Cleanup after process exit has a separate bounded budget.
+higher value. Cleanup after process exit has a separate bounded budget.
 
 Interface hotplug events queue resync. The optional firewall script
 `/usr/share/spoofskipper/fw4-resync` can be used as a firewall4 script include;
