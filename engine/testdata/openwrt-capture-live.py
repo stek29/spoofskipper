@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run in the network-isolated Linux lab with the candidate CLI at /manager."""
+"""Run in the network-isolated Linux lab with the candidate CLI (built with
+-tags capturelab) at /manager."""
 import json
 import os
 from pathlib import Path
@@ -20,21 +21,13 @@ state = base / "state"
 sock = base / "manager.sock"
 source = base / "members.json"
 failure = base / "reject-switch"
-os.environ["PATH"] = str(base) + ":" + os.environ["PATH"]
+# The candidate must be built with -tags capturelab. That build fails kernel
+# transactions on demand from marker files in this directory: reject-check
+# (validation-only batches), reject-switch (the batch that installs the
+# ingress hook) and reject-cleanup (every committed batch). nft stays only as
+# a read-only oracle below.
+os.environ["SS_CAPTURE_FAULT_DIR"] = str(base)
 real_nft = shutil.which("nft")
-# Only the final hook transaction fails. nft --check still validates the switch.
-(base / "nft").write_text(f"""#!/bin/sh
-if [ "$1" = '-c' ] && [ -f "{base}/reject-check" ]; then exit 1; fi
-if [ "$1" = '-f' ] && [ -f "{base}/reject-cleanup" ]; then exit 1; fi
-if [ "$1" = '-f' ] && [ -f "{failure}" ]; then
-  tmp=$(mktemp)
-  cat > "$tmp"
-  if grep -q 'add chain inet .* ingress ' "$tmp"; then rm "$tmp"; exit 1; fi
-  "{real_nft}" "$@" < "$tmp"; result=$?; rm "$tmp"; exit "$result"
-fi
-exec "{real_nft}" "$@"
-""")
-(base / "nft").chmod(0o700)
 site = """{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53',bypass_mark:65536}},
  sing_box(subs):: {
  capture:{kernel:{ingress_interfaces:['fixture'],output:true,mark:256,mask:3840,bypass_mark:65536,table:7013,priority:1300},rules:[{rule_set:'members',outbound:'direct'}]},

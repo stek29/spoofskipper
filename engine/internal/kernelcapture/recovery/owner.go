@@ -31,7 +31,7 @@ func LeasePath(socket string) string {
 }
 
 func New(socket string) *Owner {
-	return &Owner{path: LeasePath(socket), Kernel: netKernel{}}
+	return &Owner{path: LeasePath(socket), Kernel: newKernel()}
 }
 
 func (b *Owner) Lease() Lease { return b.lease }
