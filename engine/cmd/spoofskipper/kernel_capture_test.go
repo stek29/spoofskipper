@@ -15,10 +15,10 @@ import (
 func TestKernelCaptureCheckRenderAndRecoveryInputs(t *testing.T) {
 	dir := t.TempDir()
 	const site = `{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(subs):: {
- kernel_capture:{inbound:'tun',ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},
+ capture:{kernel:{ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},rules:[{rule_set:'list',outbound:'direct'}]},
  inbounds:[{type:'tun',tag:'tun',interface_name:'ss-tun',address:['172.31.0.1/30'],stack:'system',dns_mode:'disabled'}],
  outbounds:[{type:'direct',tag:'direct'}],
- route:{auto_detect_interface:false,rules:[{inbound:'tun',outbound:'direct',kernel_capture:true,rule_set:'list'}],rule_set:[{type:'local',tag:'list',path:'members.json'}]}
+ route:{auto_detect_interface:false,rules:[],rule_set:[{type:'local',tag:'list',path:'members.json'}]}
  }}`
 	writeFiles(t, dir, map[string]string{"spoofskipper.jsonnet": site, "members.json": `{"version":4,"rules":[{"ip_cidr":"192.0.2.0/24"}]}`})
 	t.Chdir(t.TempDir())
@@ -30,7 +30,7 @@ func TestKernelCaptureCheckRenderAndRecoveryInputs(t *testing.T) {
 	if err := cmdRender(args, &out); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(out.Bytes(), []byte("kernel_capture")) || !bytes.Contains(out.Bytes(), []byte("192.0.2.0/24")) {
+	if bytes.Contains(out.Bytes(), []byte(`"capture"`)) || !bytes.Contains(out.Bytes(), []byte("192.0.2.0/24")) {
 		t.Fatal("render did not produce native-only inline rules")
 	}
 	if err := cmdRun(args); !errors.Is(err, engine.ErrCaptureUnavailable) {

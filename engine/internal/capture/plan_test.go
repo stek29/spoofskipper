@@ -4,65 +4,239 @@ package capture
 
 import (
 	"encoding/json"
+	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-func fixture(t *testing.T, rules string) object {
+const host = `{"ingress_interfaces":["wg-test","br-test"],"output":true,"mark":1024,"mask":3072,"bypass_mark":4096,"table":180,"priority":1200}`
+
+func fixture(t *testing.T, capture string) object {
 	t.Helper()
 	var cfg object
 	err := json.Unmarshal([]byte(`{"inbounds":[{"type":"tun","tag":"tun","interface_name":"ss-tun","dns_mode":"disabled"}],
- "kernel_capture":{"inbound":"tun","ingress_interfaces":["wg-test","br-test"],"output":true,"mark":1024,"mask":3072,"bypass_mark":4096,"table":180,"priority":1200},
- "route":{"rules":[`+rules+`]}}`), &cfg)
+ "capture":`+capture+`,
+ "route":{"rules":[],"rule_set":[{"type":"inline","tag":"web","rules":[{"ip_cidr":["192.0.2.0/24","2001:db8::/32"]}]}]}}`), &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cfg
 }
 
-const admit = `{"outbound":"direct","kernel_capture":true,"ip_cidr":"192.0.2.0/24"}`
+func withKernel(rules string) string {
+	return `{"kernel":` + host + `,"rules":` + rules + `}`
+}
 
-func TestRejectUnprojectableRules(t *testing.T) {
-	for _, tc := range []struct{ name, rules, want string }{
-		{"sniff", `{"inbound":"tun","action":"sniff"},` + admit, "route.rules[0]: unsupported action"},
-		{"reject", `{"ip_cidr":"192.0.2.1","action":"reject"},` + admit, "unsupported action"},
-		{"domain", `{"outbound":"direct","domain":"example.test"},` + admit, "domain"},
-		{"invert", `{"outbound":"direct","source_ip_cidr":"10.1.0.0/16","invert":true},` + admit, "inverted"},
-		{"or-unbounded", `{"kernel_capture":true,"outbound":"direct","type":"logical","mode":"or","rules":[{"network":"tcp"},{"ip_cidr":"192.0.2.0/24"}]}`, "destination"},
-		{"port-wildcard", `{"kernel_capture":true,"outbound":"direct","ip_cidr":"::/0","port":443}`, "tcp or udp"},
-		{"reverse-range", `{"kernel_capture":true,"outbound":"direct","ip_cidr":"::/0","network":"udp","port_range":"100:50"}`, "invalid port_range"},
-		{"family-empty", `{"kernel_capture":true,"outbound":"direct","ip_cidr":"::/0","source_ip_cidr":"10.0.0.0/8"}`, "matches no"},
-		{"unknown", `{"kernel_capture":true,"outbound":"direct","rule_set":"missing"}`, "unknown tag"},
+const admit = `[{"rule_set":"web","outbound":"proxy"}]`
+
+func TestRejectsLegacyForms(t *testing.T) {
+	for name, mutate := range map[string]func(object){
+		"array":      func(c object) { c["capture"] = []any{} },
+		"nonempty":   func(c object) { c["capture"] = []any{map[string]any{"rule_set": "web"}} },
+		"host block": func(c object) { c["kernel_capture"] = map[string]any{} },
+		"annotation": func(c object) {
+			c["route"].(object)["rules"] = []any{map[string]any{"kernel_capture": true, "outbound": "direct"}}
+		},
+		"annotation false": func(c object) {
+			c["route"].(object)["rules"] = []any{map[string]any{"kernel_capture": false, "outbound": "direct"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := fixture(t, withKernel(admit))
+			mutate(cfg)
+			if err := RejectLegacy(cfg); err == nil || !strings.Contains(err.Error(), "capture: {kernel, rules}") {
+				t.Fatalf("legacy form accepted: %v", err)
+			}
+			if _, _, _, err := Compile(cfg, nil); err == nil {
+				t.Fatal("Compile accepted legacy form")
+			}
+		})
+	}
+}
+
+func TestRejectInvalidCapture(t *testing.T) {
+	for _, tc := range []struct{ name, capture, want string }{
+		{"not object", `"x"`, "capture must be an object"},
+		{"unknown field", `{"rules":` + admit + `,"extra":1}`, "unsupported field"},
+		{"no rules", `{"rules":[]}`, "rules must be a non-empty array"},
+		{"rule unknown field", `{"rules":[{"rule_set":"web","outbound":"p","inbound":"tun"}]}`, "unsupported field"},
+		{"no outbound", `{"rules":[{"rule_set":"web"}]}`, "outbound is required"},
+		{"no rule_set", `{"rules":[{"outbound":"p"}]}`, "rule_set"},
+		{"duplicate rule_set", `{"rules":[{"rule_set":["web","web"],"outbound":"p"}]}`, "duplicate rule_set"},
+		{"empty match", `{"rules":[{"rule_set":"web","outbound":"p","match":[]}]}`, "match must be"},
+		{"empty match entry", `{"rules":[{"rule_set":"web","outbound":"p","match":[{}]}]}`, "non-empty object"},
+		{"bad network", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"network":"icmp"}]}]}`, "network must be"},
+		{"port without network", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"port":[1]}]}]}`, "requires network"},
+		{"zero port", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"network":"tcp","port":[0]}]}]}`, "port must list"},
+		{"big port", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"network":"tcp","port":[65536]}]}]}`, "port must list"},
+		{"duplicate port", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"network":"tcp","port":[1,1]}]}]}`, "port must list"},
+		{"float port", `{"rules":[{"rule_set":"web","outbound":"p","match":[{"network":"tcp","port":[1.5]}]}]}`, "port must list"},
+		{"bad exclusion", `{"rules":[{"rule_set":"web","outbound":"p","exclude_source":["nope"]}]}`, "exclude_source"},
+		{"mapped exclusion", `{"rules":[{"rule_set":"web","outbound":"p","exclude_source":["::ffff:192.0.2.1"]}]}`, "exclude_source"},
+		{"kernel not object", `{"kernel":[],"rules":` + admit + `}`, "kernel must be an object"},
+		{"kernel unknown", `{"kernel":{"unknown":true},"rules":` + admit + `}`, "unsupported field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, _, err := Compile(fixture(t, tc.rules), nil)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			var raw any
+			if err := json.Unmarshal([]byte(tc.capture), &raw); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected %q, got %v", tc.want, err)
 			}
 		})
 	}
 }
+
 func TestCaptureHostValidation(t *testing.T) {
 	for _, tc := range []struct {
 		key string
 		val any
-	}{{"mark", 0}, {"mask", 1}, {"bypass_mark", 1024}, {"bypass_mark", 12}, {"bypass_mark", 0}, {"ingress_interfaces", []string{"ss-tun"}}, {"ingress_interfaces", []string{"br-test", "br-test"}}, {"table", 254}, {"table", 2022}, {"priority", 0}, {"unknown", true}} {
-		cfg := fixture(t, admit)
-		cfg["kernel_capture"].(object)[tc.key] = tc.val
+	}{{"mark", 0}, {"mask", 1}, {"bypass_mark", 1024}, {"bypass_mark", 12}, {"bypass_mark", 0}, {"ingress_interfaces", []any{"ss-tun"}}, {"ingress_interfaces", []any{"br-test", "br-test"}}, {"ingress_interfaces", []any{}}, {"table", 254}, {"table", 2022}, {"priority", 0}, {"priority", 32766}, {"mark", -1}, {"unknown", true}} {
+		cfg := fixture(t, withKernel(admit))
+		cfg["capture"].(object)["kernel"].(object)[tc.key] = tc.val
 		if _, _, _, err := Compile(cfg, nil); err == nil {
 			t.Errorf("accepted invalid %s", tc.key)
 		}
 	}
 	for _, key := range []string{"auto_route", "strict_route", "auto_redirect"} {
-		cfg := fixture(t, admit)
+		cfg := fixture(t, withKernel(admit))
 		cfg["inbounds"].([]any)[0].(object)[key] = true
 		if _, _, _, err := Compile(cfg, nil); err == nil {
 			t.Errorf("accepted %s", key)
 		}
 	}
+	cfg := fixture(t, withKernel(admit))
+	cfg["capture"].(object)["inbound"] = "missing"
+	if _, _, _, err := Compile(cfg, nil); err == nil {
+		t.Error("accepted missing TUN inbound")
+	}
+	cfg = fixture(t, `{"rules":`+admit+`}`)
+	if _, _, _, err := Compile(cfg, nil); err == nil {
+		t.Error("compiled a capture without a kernel block")
+	}
+	// Bypass mark is optional while output capture is off.
+	cfg = fixture(t, withKernel(admit))
+	k := cfg["capture"].(object)["kernel"].(object)
+	delete(k, "bypass_mark")
+	k["output"] = false
+	if _, _, p, err := Compile(cfg, nil); err != nil || p.Host.BypassMark != 0 {
+		t.Errorf("optional bypass_mark: %v", err)
+	}
 }
+
+func TestCompilePlan(t *testing.T) {
+	cfg := fixture(t, withKernel(`[
+ {"rule_set":"web","outbound":"proxy","exclude_source":["192.0.2.9","2001:db8::9/128"],
+  "match":[{"network":"tcp","port":[443,80,81]},{"network":"udp","port":[443]}]},
+ {"rule_set":["web"],"outbound":"proxy","match":[{"network":"tcp"}]},
+ {"rule_set":"web","outbound":"proxy"}]`))
+	snap, native, p, err := Compile(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := native["capture"]; ok {
+		t.Fatal("native view kept capture")
+	}
+	if _, ok := snap["capture"]; !ok {
+		t.Fatal("snapshot lost capture")
+	}
+	if p.Interface != "ss-tun" || p.Host.IngressInterfaces[0] != "br-test" || len(p.Rules) != 3 || p.Summary().Alternatives != 4 {
+		t.Fatalf("unexpected plan: %+v %+v", p, p.Summary())
+	}
+	r := p.Rules[0]
+	wantDst := []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	if !reflect.DeepEqual(r.Destination, wantDst) || len(r.ExcludeSource) != 2 {
+		t.Fatalf("destination or exclusion: %+v", r)
+	}
+	if got := r.Match[0]; got.Network != "tcp" || !reflect.DeepEqual(got.Ports, []PortRange{{80, 81}, {443, 443}}) {
+		t.Fatalf("ports not normalized: %+v", got)
+	}
+	if got := p.Rules[2].Match; len(got) != 1 || got[0].Network != "" || got[0].Ports != nil {
+		t.Fatalf("wildcard match: %+v", got)
+	}
+	if len(p.Digest) != 64 {
+		t.Fatal("missing digest")
+	}
+	// Inputs are never mutated.
+	if cfg["route"].(object)["rule_set"].([]any)[0].(object)["type"] != "inline" {
+		t.Fatal("input mutated")
+	}
+}
+
+func TestRouteRules(t *testing.T) {
+	var raw any
+	err := json.Unmarshal([]byte(`{"rules":[
+ {"rule_set":"route-subnets","outbound":"proxy_main","exclude_source":["192.0.2.9/32"],
+  "match":[{"network":"tcp","port":[80,443]},{"network":"udp","port":[443]}]},
+ {"rule_set":"telegram-subnets","outbound":"proxy_main","exclude_source":["192.0.2.9/32","2001:db8::9/128"],"match":[{"network":"tcp"}]},
+ {"rule_set":["a","b"],"outbound":"other"}]}`), &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []any
+	if err := json.Unmarshal([]byte(`[
+ {"type":"logical","mode":"and","action":"route","outbound":"direct","rules":[{"inbound":"tun","source_ip_cidr":["192.0.2.9/32"]},{"rule_set":"route-subnets"}]},
+ {"type":"logical","mode":"and","action":"route","outbound":"direct","rules":[{"inbound":"tun","source_ip_cidr":["192.0.2.9/32","2001:db8::9/128"]},{"rule_set":"telegram-subnets"}]},
+ {"type":"logical","mode":"and","action":"route","outbound":"proxy_main","rules":[{"inbound":"tun"},
+   {"type":"logical","mode":"or","rules":[{"network":"tcp","port":[80,443]},{"network":"udp","port":[443]}]},{"rule_set":"route-subnets"}]},
+ {"type":"logical","mode":"and","action":"route","outbound":"proxy_main","rules":[{"inbound":"tun"},{"network":"tcp"},{"rule_set":"telegram-subnets"}]},
+ {"inbound":"tun","rule_set":["a","b"],"action":"route","outbound":"other"}]`), &want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(spec.RouteRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, _ := json.Marshal(want)
+	if string(got) != string(wantJSON) {
+		t.Fatalf("route rules differ:\n got %s\nwant %s", got, wantJSON)
+	}
+}
+
+func TestRejectUnprojectableSets(t *testing.T) {
+	for name, rules := range map[string]string{
+		"domain":   `[{"domain":"example.test"}]`,
+		"port":     `[{"ip_cidr":"192.0.2.0/24","port":80}]`,
+		"network":  `[{"ip_cidr":"192.0.2.0/24","network":"tcp"}]`,
+		"inverted": `[{"ip_cidr":"192.0.2.0/24","invert":true}]`,
+		"logical":  `[{"type":"logical","mode":"or","rules":[{"ip_cidr":"192.0.2.0/24"}]}]`,
+		"source":   `[{"source_ip_cidr":"192.0.2.0/24"}]`,
+		"empty":    `[]`,
+		"no cidr":  `[{"ip_cidr":[]}]`,
+		"invalid":  `[{"ip_cidr":"nope"}]`,
+		"mapped":   `[{"ip_cidr":"::ffff:192.0.2.1"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := fixture(t, withKernel(admit))
+			var decoded []any
+			if err := json.Unmarshal([]byte(rules), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			cfg["route"].(object)["rule_set"].([]any)[0].(object)["rules"] = decoded
+			if _, _, _, err := Compile(cfg, nil); err == nil {
+				t.Fatal("accepted unprojectable set")
+			}
+		})
+	}
+	cfg := fixture(t, withKernel(`[{"rule_set":"missing","outbound":"p"}]`))
+	if _, _, _, err := Compile(cfg, nil); err == nil || !strings.Contains(err.Error(), "unknown tag") {
+		t.Fatal(err)
+	}
+	cfg = fixture(t, withKernel(admit))
+	cfg["route"].(object)["rule_set"] = []any{object{"type": "remote", "format": "binary", "url": "https://example.test/x.srs", "tag": "web"}}
+	if _, _, _, err := Compile(cfg, nil); err == nil {
+		t.Fatal("accepted remote set")
+	}
+}
+
 func TestBoundsAndLocalRefresh(t *testing.T) {
-	cfg := fixture(t, `{"kernel_capture":true,"outbound":"direct","rule_set":"list"}`)
+	cfg := fixture(t, withKernel(`[{"rule_set":"list","outbound":"direct"}]`))
 	route := cfg["route"].(object)
 	decl := object{"tag": "list", "type": "local", "path": "input.json"}
 	route["rule_set"] = []any{decl, object{"type": "remote", "format": "binary", "url": "https://example.test/other.srs", "tag": "unrelated"}}
@@ -80,7 +254,7 @@ func TestBoundsAndLocalRefresh(t *testing.T) {
 	if len(p.Sources) != 1 || len(p.Sources[0].Digest) != 64 || p.Summary().Alternatives != 1 || p.Host.IngressInterfaces[0] != "br-test" {
 		t.Fatal(p.Summary())
 	}
-	if decl[snapshotKey] != nil || native["kernel_capture"] != nil || native["route"].(object)["rule_set"].([]any)[0].(object)["type"] != "inline" {
+	if decl[snapshotKey] != nil || native["capture"] != nil || native["route"].(object)["rule_set"].([]any)[0].(object)["type"] != "inline" {
 		t.Fatal("snapshot isolation")
 	}
 	if _, _, _, err := Compile(snap, read); err == nil {
@@ -104,13 +278,5 @@ func TestBoundsAndLocalRefresh(t *testing.T) {
 		if _, _, _, err := Refresh(snap, read); err == nil {
 			t.Error("accepted invalid or oversized refresh")
 		}
-	}
-}
-func TestExpansionLimit(t *testing.T) {
-	// Two small OR expressions must not allocate an unbounded AND product.
-	branch := `{"type":"logical","mode":"or","rules":[` + strings.TrimSuffix(strings.Repeat(`{"ip_cidr":"192.0.2.1"},`, 65), ",") + `]}`
-	cfg := fixture(t, `{"kernel_capture":true,"outbound":"direct","type":"logical","mode":"and","rules":[`+branch+","+branch+`]}`)
-	if _, _, _, err := Compile(cfg, nil); err == nil || !strings.Contains(err.Error(), "limit") {
-		t.Fatal(err)
 	}
 }

@@ -17,7 +17,7 @@ func TestCaptureScopesSurviveRuleSetMatching(t *testing.T) {
 	config, err := render.Decode([]byte(`{
       "inbounds": [{"type":"tun","tag":"tun"}],
       "outbounds": [{"type":"direct","tag":"direct"}],
-      "capture": [{"rule_set":"fixture","outbound":"direct","network":"tcp","port":[443]}],
+      "capture": {"rules":[{"rule_set":"fixture","outbound":"direct","match":[{"network":"tcp","port":[443]}]}]},
       "route": {
         "rule_set": [{"type":"inline","tag":"fixture","rules":[{"ip_cidr":["198.51.100.0/24"],"port":[80,443]}]}],
         "rules": [{"inbound":"tun","outbound":"direct"}]

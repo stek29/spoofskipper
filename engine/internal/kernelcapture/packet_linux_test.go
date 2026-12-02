@@ -92,12 +92,13 @@ func TestPacketPath(t *testing.T) {
 	}
 	nft("add table inet fixture\nadd chain inet fixture pre { type filter hook prerouting priority -120; }\nadd rule inet fixture pre iifname lan meta mark set 0x20000003\nadd chain inet fixture post { type filter hook postrouting priority 0; }\nadd rule inet fixture post oifname testtun meta mark != 0x20000103 drop\n")
 	nft("add chain inet fixture natpre { type nat hook prerouting priority dstnat; }\nadd rule inet fixture natpre ip daddr 198.18.2.2 udp dport 11000 dnat ip to 192.0.2.5:10002\nadd chain inet fixture rawpre { type filter hook prerouting priority raw; }\nadd rule inet fixture rawpre udp dport 10004 notrack\nadd counter inet fixture untracked\nadd rule inet fixture pre ct state untracked counter name untracked\n")
-	alt := func(dst, net string, lo, hi uint16) capture.Alternative {
-		return capture.Alternative{Destination: []netip.Prefix{netip.MustParsePrefix(dst)}, Network: net, Ports: []capture.PortRange{{First: lo, Last: hi}}}
+	alt := func(dst, net string, lo, hi uint16) capture.Rule {
+		return capture.Rule{Destination: []netip.Prefix{netip.MustParsePrefix(dst)}, Match: []capture.Match{{Network: net, Ports: []capture.PortRange{{First: lo, Last: hi}}}}}
 	}
-	a := alt("192.0.2.0/25", "udp", 10000, 10005)
-	a.Destination = append(a.Destination, netip.MustParsePrefix("192.0.2.128/26"))
-	p := &capture.Plan{Interface: "testtun", Digest: "first", Host: capture.Host{IngressInterfaces: []string{"lan"}, Output: true, Mark: 256, Mask: 0xf00, BypassMark: 0x10000, Table: 7013, Priority: 1300}, Rules: []capture.Rule{{Alternatives: []capture.Alternative{{Source: []netip.Prefix{netip.MustParsePrefix("10.77.0.3/32")}}}}, {Capture: true, Alternatives: []capture.Alternative{a, alt("198.51.100.0/24", "tcp", 12345, 12345), alt("2001:db8:77::/64", "udp", 15000, 15000)}}}}
+	first := alt("192.0.2.0/25", "udp", 10000, 10005)
+	first.Destination = append(first.Destination, netip.MustParsePrefix("192.0.2.128/26"))
+	first.ExcludeSource = []netip.Prefix{netip.MustParsePrefix("10.77.0.3/32")}
+	p := &capture.Plan{Interface: "testtun", Digest: "first", Host: capture.Host{IngressInterfaces: []string{"lan"}, Output: true, Mark: 256, Mask: 0xf00, BypassMark: 0x10000, Table: 7013, Priority: 1300}, Rules: []capture.Rule{first, alt("198.51.100.0/24", "tcp", 12345, 12345), alt("2001:db8:77::/64", "udp", 15000, 15000)}}
 	socket := filepath.Join(t.TempDir(), "sock")
 	b := New(socket)
 	// Emit diagnostic stderr only on synthetic fixtures.
@@ -213,7 +214,7 @@ else: s.connect_ex((dst,int(port)))`
 	old := b.owner.Command
 	changed := *p
 	changed.Digest = "second"
-	changed.Rules = []capture.Rule{{Capture: true, Alternatives: []capture.Alternative{alt("203.0.113.0/24", "udp", 17000, 17000)}}}
+	changed.Rules = []capture.Rule{alt("203.0.113.0/24", "udp", 17000, 17000)}
 	b.owner.Command = func(c context.Context, input, name string, args ...string) ([]byte, error) {
 		if strings.Contains(input, "create table") {
 			return nil, errors.New("injected generation failure")
@@ -247,7 +248,7 @@ else: s.connect_ex((dst,int(port)))`
 	manyRules.Rules = nil
 	for i := range 1100 {
 		prefix := fmt.Sprintf("192.0.%d.%d/32", i/256, i%256)
-		manyRules.Rules = append(manyRules.Rules, capture.Rule{Capture: true, Alternatives: []capture.Alternative{alt(prefix, "udp", 10000, 10005)}})
+		manyRules.Rules = append(manyRules.Rules, alt(prefix, "udp", 10000, 10005))
 	}
 	dropped := false
 	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
@@ -355,7 +356,7 @@ else: s.connect_ex((dst,int(port)))`
 		addr := netip.AddrFrom4([4]byte{198, 19, byte(i >> 7), byte(i << 1)})
 		many.Destination = append(many.Destination, netip.PrefixFrom(addr, 32))
 	}
-	large.Rules = []capture.Rule{{Capture: true, Alternatives: []capture.Alternative{many}}}
+	large.Rules = []capture.Rule{many}
 	large.Digest = "large"
 	fills := 0
 	b.owner.Command = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {

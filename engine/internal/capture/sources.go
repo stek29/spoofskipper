@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
 
 	C "github.com/sagernet/sing-box/constant"
@@ -20,10 +21,6 @@ const snapshotKey = "kernel_capture_snapshot"
 
 type Source struct {
 	Tag, Path, Digest string
-}
-type setExpression struct {
-	alts      []Alternative
-	mergeable bool
 }
 
 // Refresh replaces all referenced local snapshots from a new read generation.
@@ -54,11 +51,13 @@ func Refresh(snapshot object, read func(string) ([]byte, error)) (object, object
 	return Compile(config, read)
 }
 
-func (c *compiler) resolve(tag string) (setExpression, error) {
+// resolve returns the destination prefixes of one referenced rule set. Sets
+// are plain destination lists: every rule holds only ip_cidr.
+func (c *compiler) resolve(tag string) ([]netip.Prefix, error) {
 	if set, ok := c.compiled[tag]; ok {
 		return set, nil
 	}
-	var set setExpression
+	var set []netip.Prefix
 	idx, ok := c.sets[tag]
 	if !ok {
 		return set, errors.New("unknown tag")
@@ -138,23 +137,61 @@ func (c *compiler) resolve(tag string) (setExpression, error) {
 	default:
 		return set, errors.New("capture supports only inline or local source sets")
 	}
-	if len(rules) == 0 || len(rules) > maxRules {
+	if len(rules) == 0 || len(rules) > maxSetRules {
 		return set, errors.New("empty or oversized rule set")
 	}
+	var cidrs []string
 	for i, raw := range rules {
 		rule, _ := raw.(object)
-		alts, err := c.expression(rule, false, 0)
+		values, err := setCIDRs(rule)
 		if err != nil {
 			return set, fmt.Errorf("rules[%d]: %w", i, err)
 		}
-		set.alts, err = appendAlts(set.alts, alts)
-		if err != nil {
-			return set, err
-		}
-		set.mergeable = len(rules) == 1 && rule["type"] != "logical"
+		cidrs = append(cidrs, values...)
+	}
+	set, err = prefixes(cidrs)
+	if err != nil {
+		return nil, err
+	}
+	if len(set) == 0 {
+		return nil, errors.New("rule set has no destination prefix")
 	}
 	c.compiled[tag] = set
 	return set, nil
+}
+
+// setCIDRs accepts only a plain destination list. Ports, networks, domains,
+// logical combinations and inversion belong to the capture rule's match.
+func setCIDRs(rule object) ([]string, error) {
+	if rule == nil {
+		return nil, errors.New("expected a native rule object")
+	}
+	for k, v := range rule {
+		switch {
+		case k == "ip_cidr":
+		case k == "type" && (v == "default" || v == ""):
+		case k == "invert" && v == false:
+		default:
+			return nil, errors.New("capture rule sets may only contain ip_cidr rules")
+		}
+	}
+	switch v := rule["ip_cidr"].(type) {
+	case string:
+		return []string{v}, nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, errors.New("invalid ip_cidr")
+			}
+			out = append(out, s)
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+	return nil, errors.New("rule requires ip_cidr")
 }
 
 // Bound nesting before the recursive, type-dispatched native decoder runs.

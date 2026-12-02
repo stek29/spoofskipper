@@ -14,12 +14,15 @@ import (
 
 func TestCaptureEgressOwnershipBeforeRecovery(t *testing.T) {
 	tree, err := render.Decode([]byte(`{
-  "kernel_capture":{"inbound":"tun","ingress_interfaces":["test-lan"],"output":true,"mark":16,"mask":16,"bypass_mark":32,"table":181,"priority":1200},
+  "capture":{"kernel":{"ingress_interfaces":["test-lan"],"output":true,"mark":16,"mask":16,"bypass_mark":32,"table":181,"priority":1200},"rules":[{"rule_set":"known","outbound":"direct"}]},
   "inbounds":[{"type":"tun","tag":"tun","interface_name":"ss-tun","stack":"system","dns_mode":"disabled"}],
   "outbounds":[{"type":"direct","tag":"direct"}],
-  "route":{"auto_detect_interface":false,"rules":[{"inbound":"tun","ip_cidr":"192.0.2.0/24","outbound":"direct","kernel_capture":true}]}
+  "route":{"auto_detect_interface":false,"rule_set":[{"type":"inline","tag":"known","rules":[{"ip_cidr":"192.0.2.0/24"}]}],"rules":[]}
  }`))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := render.ApplyCapture(tree); err != nil {
 		t.Fatal(err)
 	}
 	policy := settings.EgressPolicy{Mode: "system", BypassMark: 32, DNSServer: netip.MustParseAddrPort("192.0.2.53:53")}
@@ -57,7 +60,7 @@ func TestCaptureEgressOwnershipBeforeRecovery(t *testing.T) {
 	}
 	// A saved plan can disagree even when the reserved outbound and route mark
 	// match current metadata. Recovery must inspect the plan itself before Start.
-	tree["kernel_capture"].(map[string]any)["bypass_mark"] = 64
+	tree["capture"].(map[string]any)["kernel"].(map[string]any)["bypass_mark"] = 64
 	changed, err := engine.PrepareConfig(ctx, tree)
 	if err != nil {
 		t.Fatal(err)

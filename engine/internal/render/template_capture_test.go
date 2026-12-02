@@ -22,7 +22,7 @@ func TestShippedTemplateCapture(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), template, 0600); err != nil {
 		t.Fatal(err)
 	}
-	build := func(site string) render.Config {
+	buildErr := func(site string) (render.Config, error) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "local-spoofskipper.jsonnet"), []byte(site), 0600); err != nil {
 			t.Fatal(err)
@@ -34,9 +34,17 @@ func TestShippedTemplateCapture(t *testing.T) {
 		}
 		native, err := generation.Build(ctx, nil, true)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if err := generation.Verify(); err != nil {
+			t.Fatal(err)
+		}
+		return native, nil
+	}
+	build := func(site string) render.Config {
+		t.Helper()
+		native, err := buildErr(site)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return native
@@ -49,20 +57,40 @@ func TestShippedTemplateCapture(t *testing.T) {
 	router := build(`{ overrides(subscriptions):: {
  tun+: {interface_name:'ss-tun',stack:'system',auto_route:false,strict_route:false,auto_redirect:false,dns_mode:'disabled'},
  auto_detect_interface:false,
- kernel_capture:{inbound:'tun',ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},
- extra_route_rules:[{kernel_capture:true,inbound:'tun',outbound:'direct',ip_cidr:'192.0.2.0/24'}]
+ extra_rule_sets: [{type: 'inline', tag: 'fixture', rules: [{ip_cidr: ['192.0.2.0/24']}]}],
+ capture: {
+  kernel:{ingress_interfaces:['lan-test'],mark:16,mask:16,table:181,priority:1200},
+  rules:[{rule_set:'fixture',exclude_source:['192.0.2.9/32']}],
+ },
  } }`)
 	rt := router["inbounds"].([]any)[0].(map[string]any)
 	if rt["auto_route"] != false || rt["strict_route"] != false || router["route"].(map[string]any)["auto_detect_interface"] != false {
 		t.Fatal("router overrides were overwritten")
 	}
-	empty := build(`{ overrides(subscriptions):: { capture: [] } }`)
+	if router["capture"] == nil {
+		t.Fatal("kernel capture block was consumed")
+	}
+	kernelRules := router["route"].(map[string]any)["rules"].([]any)
+	if len(kernelRules) != 6 || kernelRules[3].(map[string]any)["outbound"] != "direct" || kernelRules[4].(map[string]any)["outbound"] != "direct" {
+		t.Fatal("kernel capture did not generate its exclusion and capture rules")
+	}
+	for name, site := range map[string]string{
+		"capture list":         `{ overrides(subscriptions):: { capture: [] } }`,
+		"kernel_capture":       `{ overrides(subscriptions):: { kernel_capture: {} } }`,
+		"annotated rule":       `{ overrides(subscriptions):: { extra_route_rules: [{kernel_capture: true, inbound: 'tun', outbound: 'direct'}] } }`,
+		"kernel without rules": `{ overrides(subscriptions):: { capture: { kernel: {} } } }`,
+	} {
+		if _, err := buildErr(site); err == nil {
+			t.Errorf("%s: stale or incomplete capture profile built", name)
+		}
+	}
+	empty := build(`{ overrides(subscriptions):: { capture: { rules: [] } } }`)
 	if !reflect.DeepEqual(baseline, empty) {
 		t.Fatal("empty capture changed template output")
 	}
 	captured := build(`{ overrides(subscriptions):: {
   extra_rule_sets: [{type: 'inline', tag: 'fixture', rules: [{ip_cidr: ['192.0.2.0/24']}]}],
-  capture: [{rule_set: 'fixture', network: 'tcp', port: [443]}],
+  capture: {rules: [{rule_set: 'fixture', match: [{network: 'tcp', port: [443]}]}]},
 } }`)
 	if _, exists := captured["capture"]; exists {
 		t.Fatal("capture metadata survived rendering")

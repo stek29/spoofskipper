@@ -22,7 +22,6 @@ local default_config = {
 
   // settings for tun inbound
   auto_detect_interface: true,
-  kernel_capture: null,
   tun: {
     address: [
       '172.19.0.1/30',
@@ -69,8 +68,23 @@ local default_config = {
 
   // outbound to use for tun traffic
   tun_outbound: 'direct',
-  // destination rule-set routes, expanded by the Go engine
-  capture: [],
+  // Explicit destination capture, expanded by the Go engine into both the
+  // sing-box route rules and (with `kernel`) the Linux nftables classifier.
+  //   capture: {
+  //     // omit `kernel` for route rules only (traffic already entering the TUN)
+  //     kernel: {
+  //       ingress_interfaces: ['br-lan'], output: false,
+  //       mark: 16, mask: 16, bypass_mark: 0, table: 180, priority: 1200,
+  //     },
+  //     rules: [{
+  //       rule_set: 'subnets',               // local source JSON or inline, ip_cidr rules only
+  //       outbound: 'proxy',                 // defaults to tun_outbound
+  //       match: [{ network: 'tcp', port: [80, 443] }, { network: 'udp', port: [443] }],
+  //       exclude_source: ['192.0.2.9/32'],  // these sources go to `direct` instead
+  //     }],
+  //   }
+  // `inbound` names the TUN (default 'tun'). Override with `capture: {...}`.
+  capture: { rules: [] },
   // HTTP client (shared tag or inline options) to use for geosites
   gs_http_client: 'direct',
   // explicit default client for remote rule-set downloads (sing-box 1.14+)
@@ -144,10 +158,14 @@ local default_config = {
     local config = default_config + (
       if std.objectHasAll(private, 'overrides') then private.overrides(subscriptions) else {}
     );
-    local capture = assert std.isArray(config.capture) : 'capture must be an array'; [
-      { inbound: 'tun', outbound: config.tun_outbound } + entry
-      for entry in config.capture
+    local legacy = 'capture: {kernel, rules} replaces the `capture` list and `kernel_capture`; see docs-capture-migration.md';
+    local capture_rules = assert std.isObject(config.capture) : legacy;
+                          assert !std.objectHas(config, 'kernel_capture') : legacy;
+                          assert std.isArray(std.get(config.capture, 'rules', [])) : 'capture.rules must be an array'; [
+      { outbound: config.tun_outbound } + entry
+      for entry in std.get(config.capture, 'rules', [])
     ];
+    local capture = config.capture { rules: capture_rules };
 
     local geosite_rule_sets = [
       {
@@ -269,6 +287,5 @@ local default_config = {
         cache_file: config.cache_file,
         clash_api: config.clash_api,
       },
-    } + (if std.length(capture) == 0 then {} else { capture: capture })
-      + (if config.kernel_capture == null then {} else { kernel_capture: config.kernel_capture }),
+    } + (if std.length(capture_rules) == 0 && !std.objectHas(capture, 'kernel') then {} else { capture: capture }),
 }

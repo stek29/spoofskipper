@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,7 @@ type program struct {
 	output                bool
 	hookRules             map[string][32]byte
 	expected              map[string]setSpec
+	named                 map[string]string
 	token                 string
 	rules                 []string
 	compiled              [][32]byte
@@ -52,9 +54,16 @@ func (p *program) flush() {
 		p.pending.Reset()
 	}
 }
+
+// set declares an interval set once per distinct content. A single value
+// stays an inline literal.
 func (p *program) set(kind string, values []string) (string, error) {
 	if len(values) == 1 {
 		return values[0], nil
+	}
+	key := kind + " " + strings.Join(values, ",")
+	if name, ok := p.named[key]; ok {
+		return name, nil
 	}
 	p.elements += len(values)
 	if p.elements > maxElements {
@@ -66,20 +75,21 @@ func (p *program) set(kind string, values []string) (string, error) {
 	if err := p.line("add set inet %s %s { type %s; flags interval; auto-merge; }", p.table, name, kind); err != nil {
 		return "", err
 	}
-	for len(values) > 0 {
-		n := min(256, len(values))
-		if err := p.line("add element inet %s %s { %s }", p.table, name, strings.Join(values[:n], ", ")); err != nil {
+	for rest := values; len(rest) > 0; {
+		n := min(256, len(rest))
+		if err := p.line("add element inet %s %s { %s }", p.table, name, strings.Join(rest[:n], ", ")); err != nil {
 			return "", err
 		}
-		values = values[n:]
+		rest = rest[n:]
 	}
-	return "@" + name, nil
+	name = "@" + name
+	p.named[key] = name
+	return name, nil
 }
 
-func (p *program) addr(terms []string, prefixes []netip.Prefix, v4 bool, direction string) ([]string, bool, error) {
-	if len(prefixes) == 0 {
-		return terms, true, nil
-	}
+// addr returns the match terms for the prefixes of one address family, or
+// false when none belong to it.
+func (p *program) addr(prefixes []netip.Prefix, v4 bool, direction string) ([]string, bool, error) {
 	vals := make([]string, 0, len(prefixes))
 	for _, prefix := range prefixes {
 		if prefix.Addr().Is4() == v4 {
@@ -94,46 +104,32 @@ func (p *program) addr(terms []string, prefixes []netip.Prefix, v4 bool, directi
 		kind, family = "ipv4_addr", "ip"
 	}
 	val, err := p.set(kind, vals)
-	return append(terms, family, direction, val), true, err
+	return []string{family, direction, val}, true, err
 }
 
-func (p *program) rule(expr string) error {
+func (p *program) rule(terms []string, verdict string) error {
+	expr := strings.Join(append(slices.Clone(terms), verdict), " ")
 	label := fmt.Sprintf("%x", sha256.Sum256([]byte(expr)))
 	p.rules = append(p.rules, label)
 	return p.line("add rule inet %s classify %s comment \"%s\"", p.table, expr, label)
 }
-func (p *program) alternative(a capture.Alternative, v4 bool, verdict string) error {
-	terms, ok, err := p.addr(nil, a.Destination, v4, "daddr")
-	if err != nil || !ok {
-		return err
-	}
-	terms, ok, err = p.addr(terms, a.Source, v4, "saddr")
-	if err != nil || !ok {
-		return err
-	}
-	if len(a.Source) == 0 && len(a.Destination) == 0 {
-		if !v4 && a.Network != "icmp" {
-			return nil
-		} // A wildcard already covers both IP families.
-	}
-	if a.Network == "icmp" {
-		if v4 {
-			terms = append(terms, "meta", "nfproto", "ipv4", "meta", "l4proto", "icmp")
-		} else {
-			terms = append(terms, "meta", "nfproto", "ipv6", "meta", "l4proto", "ipv6-icmp")
+
+// match returns the transport terms of one alternative.
+func (p *program) match(m capture.Match) ([]string, error) {
+	switch m.Network {
+	case "":
+		if len(m.Ports) > 0 {
+			return nil, errors.New("capture port requires transport")
 		}
-	} else if a.Network != "" {
-		if a.Network != "tcp" && a.Network != "udp" {
-			return errors.New("unknown capture network")
-		}
-		terms = append(terms, "meta", "l4proto", a.Network)
+		return nil, nil
+	case "tcp", "udp":
+	default:
+		return nil, errors.New("unknown capture network")
 	}
-	if len(a.Ports) > 0 {
-		if a.Network == "" {
-			return errors.New("capture port requires transport")
-		}
-		vals := make([]string, len(a.Ports))
-		for i, r := range a.Ports {
+	terms := []string{"meta", "l4proto", m.Network}
+	if len(m.Ports) > 0 {
+		vals := make([]string, len(m.Ports))
+		for i, r := range m.Ports {
 			vals[i] = strconv.Itoa(int(r.First))
 			if r.First != r.Last {
 				vals[i] += "-" + strconv.Itoa(int(r.Last))
@@ -141,15 +137,15 @@ func (p *program) alternative(a capture.Alternative, v4 bool, verdict string) er
 		}
 		ports, err := p.set("inet_service", vals)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		terms = append(terms, a.Network, "dport", ports)
+		terms = append(terms, m.Network, "dport", ports)
 	}
-	return p.rule(strings.TrimSpace(strings.Join(terms, " ") + " " + verdict))
+	return terms, nil
 }
 
 func build(plan *capture.Plan, table, token string) (*program, string, error) {
-	p := &program{table: table, token: token, output: plan.Host.Output, hookRules: map[string][32]byte{}, expected: map[string]setSpec{}}
+	p := &program{table: table, token: token, output: plan.Host.Output, hookRules: map[string][32]byte{}, expected: map[string]setSpec{}, named: map[string]string{}}
 	if err := p.line("create table inet %s { comment \"ss-owner-%s\"; }", table, token); err != nil {
 		return nil, "", err
 	}
@@ -164,18 +160,52 @@ func build(plan *capture.Plan, table, token string) (*program, string, error) {
 	}
 	h := plan.Host
 	if h.BypassMark != 0 {
-		if err := p.rule(fmt.Sprintf("meta mark & %#x != 0 return", h.BypassMark)); err != nil {
+		if err := p.rule(strings.Fields(fmt.Sprintf("meta mark & %#x != 0", h.BypassMark)), "return"); err != nil {
 			return nil, "", err
 		}
 	}
+	// Exclusions come first so an excluded source is never steered by any
+	// capture rule to the same destinations. Both blocks follow rule order,
+	// which is also the order of the generated sing-box route rules.
 	for _, r := range plan.Rules {
-		verdict := "counter return"
-		if r.Capture {
-			verdict = fmt.Sprintf("counter name captured meta mark set meta mark & %#x | %#x return", ^h.Mask, h.Mark)
+		for _, v4 := range []bool{true, false} {
+			if len(r.ExcludeSource) == 0 {
+				continue
+			}
+			src, ok, err := p.addr(r.ExcludeSource, v4, "saddr")
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
+			dst, ok, err := p.addr(r.Destination, v4, "daddr")
+			if err != nil {
+				return nil, "", err
+			}
+			if ok {
+				if err := p.rule(append(dst, src...), "counter return"); err != nil {
+					return nil, "", err
+				}
+			}
 		}
-		for _, a := range r.Alternatives {
-			for _, v4 := range []bool{true, false} {
-				if err := p.alternative(a, v4, verdict); err != nil {
+	}
+	steer := fmt.Sprintf("counter name captured meta mark set meta mark & %#x | %#x return", ^h.Mask, h.Mark)
+	for _, r := range plan.Rules {
+		for _, v4 := range []bool{true, false} {
+			dst, ok, err := p.addr(r.Destination, v4, "daddr")
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				continue
+			}
+			for _, m := range r.Match {
+				terms, err := p.match(m)
+				if err != nil {
+					return nil, "", err
+				}
+				if err := p.rule(append(slices.Clone(dst), terms...), steer); err != nil {
 					return nil, "", err
 				}
 			}

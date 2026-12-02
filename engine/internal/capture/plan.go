@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package capture projects designated native route rules onto raw IP tuples.
+// Package capture compiles the explicit `capture` list. The same list yields
+// the sing-box route rules (Spec.RouteRules) and the nftables classifier plan.
 package capture
 
 import (
@@ -10,41 +11,36 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"regexp"
 	"slices"
-	"sort"
 
 	"github.com/sagernet/sing-box/option"
 	singjson "github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/common/json/badoption"
 )
 
-type Host struct {
-	Inbound           string   `json:"inbound"`
-	IngressInterfaces []string `json:"ingress_interfaces"`
-	Output            bool     `json:"output"`
-	Mark              uint32   `json:"mark"`
-	Mask              uint32   `json:"mask"`
-	BypassMark        uint32   `json:"bypass_mark"`
-	Table             uint32   `json:"table"`
-	Priority          uint32   `json:"priority"`
-}
-
 type PortRange struct{ First, Last uint16 }
 
-// Empty dimensions are wildcards. Within each dimension values are a union.
-type Alternative struct {
-	Source, Destination []netip.Prefix
-	Network             string
-	Ports               []PortRange
-}
-type Rule struct {
-	Index        int
-	Capture      bool
-	Alternatives []Alternative
+// Match is one transport alternative. An empty Network matches any transport.
+// Ports are a union of inclusive ranges and require a Network.
+type Match struct {
+	Network string
+	Ports   []PortRange
 }
 
-// Rules apply in order, first match wins.
+// Rule captures traffic to Destination, the union of its rule sets without
+// private and special-purpose ranges (the template routes those directly
+// before any capture rule). Sources in ExcludeSource are exempted
+// from this rule only: their packets to Destination are not steered.
+type Rule struct {
+	RuleSets      []string
+	Outbound      string
+	Destination   []netip.Prefix
+	ExcludeSource []netip.Prefix
+	Match         []Match
+}
+
+// Plan is the ordered classifier: every exclusion first, then every capture,
+// in rule order. A packet matching no rule is not steered.
 type Plan struct {
 	Host      Host
 	Interface string
@@ -52,18 +48,20 @@ type Plan struct {
 	Sources   []Source
 	Digest    string
 }
+
 type Summary struct {
 	Digest              string
 	Rules, Alternatives int
 }
 
+// Summary counts rules and transport alternatives.
 func (p *Plan) Summary() Summary {
 	if p == nil {
 		return Summary{}
 	}
 	s := Summary{Digest: p.Digest, Rules: len(p.Rules)}
 	for _, r := range p.Rules {
-		s.Alternatives += len(r.Alternatives)
+		s.Alternatives += len(r.Match)
 	}
 	return s
 }
@@ -71,63 +69,50 @@ func (p *Plan) Summary() Summary {
 type object = map[string]any
 
 const (
-	MaxSourceBytes  = 4 << 20
-	maxSourceTotal  = 8 << 20
-	maxDepth        = 16
-	maxRules        = 4096
-	maxAlternatives = 4096
-	maxWork         = 500000
+	MaxSourceBytes = 4 << 20
+	maxSourceTotal = 8 << 20
+	maxDepth       = 16
+	maxSetRules    = 4096
 )
 
+var errLimit = errors.New("capture exceeds planner limit")
+
 type compiler struct {
-	inbound                  string
 	sets                     map[string]int
 	declarations, nativeSets []any
 	sources                  []Source
-	compiled                 map[string]setExpression
+	compiled                 map[string][]netip.Prefix
 	read                     func(string) ([]byte, error)
-	bytes, work, nodes       int
-}
-
-var errLimit = errors.New("kernel capture expression exceeds planner limit")
-
-func (c *compiler) charge(n int) error {
-	c.work += n
-	if c.work > maxWork {
-		return errLimit
-	}
-	return nil
+	bytes                    int
 }
 
 // Compile returns a durable configuration with immutable inline set snapshots,
-// its native-only view, and the projected plan. Input trees are never mutated.
+// its native-only view, and the classifier plan. Input trees are never mutated.
 // A nil reader accepts only already-snapshotted or inline referenced sets.
+// Configurations without a kernel block compile to no plan; the renderer has
+// already expanded their route rules.
 func Compile(config object, read func(string) ([]byte, error)) (snapshot, native object, plan *Plan, err error) {
-	route, _ := config["route"].(object)
-	rules, _ := route["rules"].([]any)
-	host, enabled := config["kernel_capture"]
-	last := -1
-	for i, raw := range rules {
-		rule, _ := raw.(object)
-		if v, ok := rule["kernel_capture"]; ok {
-			if v != true || !enabled {
-				return nil, nil, nil, fmt.Errorf("route.rules[%d].kernel_capture requires true and a kernel_capture block", i)
-			}
-			last = i
-		}
+	if err := RejectLegacy(config); err != nil {
+		return nil, nil, nil, err
 	}
-	if !enabled {
+	raw, present := config["capture"]
+	if !present {
 		return config, config, nil, nil
 	}
-	if last < 0 || last >= maxRules {
-		return nil, nil, nil, errors.New("kernel_capture requires designated rules within the planner limit")
-	}
-	p, err := newPlan(config, host)
+	spec, err := Parse(raw)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if spec.Kernel == nil {
+		return nil, nil, nil, errors.New("capture without a kernel block must be expanded by the renderer")
+	}
+	p, err := newPlan(config, spec)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	route, _ := config["route"].(object)
 	declarations, _ := route["rule_set"].([]any)
-	c := compiler{inbound: p.Host.Inbound, read: read, declarations: slices.Clone(declarations), nativeSets: slices.Clone(declarations), sets: map[string]int{}, compiled: map[string]setExpression{}}
+	c := compiler{read: read, declarations: slices.Clone(declarations), nativeSets: slices.Clone(declarations), sets: map[string]int{}, compiled: map[string][]netip.Prefix{}}
 	for i, raw := range declarations {
 		decl, _ := raw.(object)
 		if _, ok := decl[snapshotKey]; ok && read != nil {
@@ -144,26 +129,33 @@ func Compile(config object, read func(string) ([]byte, error)) (snapshot, native
 			c.sets[tag] = i
 		}
 	}
-	cleanRules := slices.Clone(rules)
-	total := 0
-	for i, raw := range rules[:last+1] {
-		r, _ := raw.(object)
-		designated := r["kernel_capture"] == true
-		clean := maps.Clone(r)
-		delete(clean, "kernel_capture")
-		cleanRules[i] = clean
-		alts, err := c.routeRule(clean, designated)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("route.rules[%d]: %w", i, err)
+	for i, r := range spec.Rules {
+		rule := Rule{RuleSets: r.RuleSets, Outbound: r.Outbound}
+		var groups [][]netip.Prefix
+		for _, tag := range r.RuleSets {
+			set, err := c.resolve(tag)
+			if err != nil {
+				return nil, nil, nil, fmt.Errorf("capture.rules[%d]: rule_set %q: %w", i, tag, err)
+			}
+			groups = append(groups, set)
 		}
-		if len(alts) == 0 {
-			continue
+		union, err := unionPrefixes(groups...)
+		if err == nil {
+			rule.Destination, err = publicOnly(union)
 		}
-		total += len(alts)
-		if total > maxAlternatives {
-			return nil, nil, nil, errLimit
+		if err != nil || len(rule.Destination) == 0 {
+			return nil, nil, nil, fmt.Errorf("capture.rules[%d]: rule sets contain no public destination prefix", i)
 		}
-		p.Rules = append(p.Rules, Rule{i, designated, alts})
+		if rule.ExcludeSource, err = r.excluded(); err != nil {
+			return nil, nil, nil, fmt.Errorf("capture.rules[%d]: %w", i, err)
+		}
+		if r.Wildcard() {
+			rule.Match = []Match{{}}
+		}
+		for _, m := range r.Match {
+			rule.Match = append(rule.Match, Match{Network: m.Network, Ports: portRanges(m.Ports)})
+		}
+		p.Rules = append(p.Rules, rule)
 	}
 	snapRoute := maps.Clone(route)
 	if declarations != nil {
@@ -175,10 +167,9 @@ func Compile(config object, read func(string) ([]byte, error)) (snapshot, native
 	if declarations != nil {
 		cleanRoute["rule_set"] = c.nativeSets
 	}
-	cleanRoute["rules"] = cleanRules
 	native = maps.Clone(snapshot)
 	native["route"] = cleanRoute
-	delete(native, "kernel_capture")
+	delete(native, "capture")
 	p.Sources = c.sources
 	data, err := json.Marshal(p)
 	if err != nil {
@@ -196,44 +187,17 @@ func decode(value any, out any) error {
 	return singjson.Unmarshal(data, out)
 }
 
-var ifname = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$`)
-
-func newPlan(config object, raw any) (*Plan, error) {
-	obj, ok := raw.(object)
-	if !ok {
-		return nil, errors.New("kernel_capture must be an object")
-	}
-	if err := fields(obj, "inbound", "ingress_interfaces", "output", "mark", "mask", "bypass_mark", "table", "priority"); err != nil {
-		return nil, err
-	}
-	var h Host
-	if err := decode(raw, &h); err != nil {
-		return nil, errors.New("invalid kernel_capture host settings")
-	}
-	if h.Inbound == "" || len(h.IngressInterfaces) == 0 || len(h.IngressInterfaces) > 64 {
-		return nil, errors.New("kernel_capture requires a TUN inbound and explicit ingress interfaces")
-	}
-	if h.Mark == 0 || h.Mark & ^h.Mask != 0 || h.BypassMark&h.Mask != 0 || h.BypassMark&(h.BypassMark-1) != 0 || h.Output && h.BypassMark == 0 {
-		return nil, errors.New("invalid capture mark, mask or bypass_mark")
-	}
-	if h.Table == 0 || h.Table >= 252 && h.Table <= 255 || h.Priority == 0 || h.Priority >= 32766 {
-		return nil, errors.New("invalid owned routing table or priority")
-	}
-	sort.Strings(h.IngressInterfaces)
-	for i, name := range h.IngressInterfaces {
-		if !ifname.MatchString(name) || i > 0 && name == h.IngressInterfaces[i-1] {
-			return nil, errors.New("invalid or duplicate ingress interface")
-		}
-	}
+func newPlan(config object, spec *Spec) (*Plan, error) {
+	h := *spec.Kernel
 	inbounds, _ := config["inbounds"].([]any)
 	var iface string
 	for _, item := range inbounds {
 		entry, _ := item.(object)
-		if entry["tag"] != h.Inbound {
+		if entry["tag"] != spec.Inbound {
 			continue
 		}
 		if iface != "" || entry["type"] != "tun" {
-			return nil, errors.New("kernel_capture requires a unique TUN inbound")
+			return nil, errors.New("capture requires a unique TUN inbound")
 		}
 		cfg := maps.Clone(entry)
 		delete(cfg, "type")
@@ -251,20 +215,11 @@ func newPlan(config object, raw any) (*Plan, error) {
 			table = 2022
 		}
 		if int64(h.Table) == int64(table) {
-			return nil, errors.New("kernel_capture table collides with TUN table")
+			return nil, errors.New("capture.kernel.table collides with TUN table")
 		}
 	}
 	if iface == "" {
 		return nil, errors.New("capture TUN inbound missing")
 	}
 	return &Plan{Host: h, Interface: iface}, nil
-}
-
-func fields(m object, allowed ...string) error {
-	for k := range m {
-		if !slices.Contains(allowed, k) {
-			return fmt.Errorf("unsupported field %q", k)
-		}
-	}
-	return nil
 }
