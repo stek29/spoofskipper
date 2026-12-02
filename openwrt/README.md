@@ -50,53 +50,50 @@ enabled. To update these packages, use `apk upgrade spoofskipper spoofskipper-ui
 Versioned releases retain their signed index, packages, checksums and build
 provenance so an older cached index still refers to available package bytes.
 
-## Local sing-box dashboard
+## Local Clash dashboard
 
-`spoofskipper-ui` installs the official
-[sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) at
-`/usr/share/spoofskipper/dashboard`. The package pins the upstream `gh-pages`
-build `d77c2f016a7681aa1704e9f83c69139edb230c97` (built from source commit
-`3e4bf08e5bf5b9417cf9c36e5a2d5abcb21bdd34`), verifies its SHA-256 at build time,
-and ships it unmodified with its GPL-3.0-or-later license. It does not enable
-the API service, open a listener, or alter existing configuration. The dashboard
-is served by sing-box's native `api` service; in the configuration returned by
-your builder, add:
+`spoofskipper-ui` installs pinned, checksum-verified
+[Yacd-meta](https://github.com/MetaCubeX/Yacd-meta) assets at
+`/usr/share/spoofskipper/clash-ui`. This is the same UI sing-box downloads from
+`MetaCubeX/Yacd-meta` when `external_ui` is empty, shipped so that no startup
+download is needed. The package pins the upstream `gh-pages` build
+`255466981cc24030151d27abb395b2b8e0ec7cc1` (deployed from master commit
+`f5c9009b2bb3af536be6f6c0cf9e91d96c95210c`, five commits after v0.8.0) and
+verifies its SHA-256 at build time. The MetaCubeX fork carries no license file;
+the package ships the MIT license of upstream haishanh/yacd, pinned by URL and
+checksum, with a notice saying so. The package does not enable the Clash
+controller, open a listener, or alter existing configuration. In the native
+sing-box configuration returned by your builder, set:
 
 ```json
 {
-  "services": [
-    {
-      "type": "api",
-      "listen": "::",
-      "listen_port": 9092,
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
       "secret": "<secret>",
-      "dashboard": {"path": "/usr/share/spoofskipper/dashboard"}
+      "external_ui": "/usr/share/spoofskipper/clash-ui"
     }
-  ]
+  }
 }
 ```
 
-The dashboard is then available at `http://<router>:9092/dashboard/`. Because
-the directory has no `.etag` file, sing-box treats it as user-provided: it serves
-the files as they are, never downloads or replaces them, and ignores dashboard
-update settings. The read-only `/usr/share` location is sufficient. Upgrade the
-UI through APK.
+The controller serves the dashboard at `/ui/`. sing-box only downloads a UI when
+`external_ui` is empty or missing, so the installed files are used as they are,
+and the read-only `/usr/share` location is sufficient. On first use, enter the
+controller address reachable from your browser and the configured secret in
+Yacd's setup form. Always set a `secret` and choose listener access deliberately
+before exposing the controller beyond loopback. Upgrade package-owned UI files
+through APK, not by downloading. The manager's own status page remains embedded
+in the engine and does not need this package. Updating the pin means changing the
+commits and checksums in `openwrt/stage-clash-ui.py`.
 
-Always set a `secret`, and do not expose the listener beyond a trusted LAN
-without one; narrow `listen` (for example to the LAN address or `127.0.0.1`)
-and the firewall as appropriate. The dashboard controls routing and exposes
-connection data. The manager's own status page remains embedded in the engine
-and does not need this package.
-
-`experimental.clash_api` remains available for other Clash-compatible clients,
-but no Clash dashboard is packaged. Updating the dashboard pin means changing the
-commits and checksums in `openwrt/stage-dashboard.py`.
-
-The APK uses `make -C engine build`, the same full build profile, so the native
-`services[].type: "api"` service, Clash API, DNS, proxy protocols, gRPC transport,
-Jsonnet and userspace WireGuard are all available. The cleanup executable links
-only the shared kernel-state recovery code, not the manager's configuration and
-capture compilers.
+The APK uses `make -C engine build-openwrt`. This profile omits the native
+sing-box `services[].type: "api"` daemon management service (the binary is about
+4.6 MB smaller). Clash API/UI, DNS, proxy protocols, gRPC transport, Jsonnet and
+userspace WireGuard remain available. Use the full `build` target for profiles
+requiring that separate API service. The cleanup executable links only the
+shared kernel-state recovery code, not the manager's configuration and capture
+compilers.
 
 Runtime dependencies are `ca-bundle`, `ip`, `kmod-tun`, and `nftables-json`.
 The virtual `ip` dependency accepts OpenWrt's `ip-tiny` or `ip-full`; an existing

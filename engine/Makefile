@@ -7,12 +7,14 @@
 
 TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor,with_clash_api,badlinkname,tfogo_checklinkname0
 LDFLAGS ?= -s -w -buildid= -checklinkname=0
-GOFLAGS_BUILD = -trimpath -tags "$(TAGS)" -ldflags "$(LDFLAGS)"
+GOFLAGS_BUILD = -trimpath -tags "$(TAGS)$(PROFILE_TAGS)" -ldflags "$(LDFLAGS)"
 OUT ?= bin
 
-.PHONY: build test vet cross clean
+.PHONY: build build-openwrt test vet cross clean
 
-build:
+# The OpenWrt APK omits the native services[type=api] daemon.
+build-openwrt: PROFILE_TAGS = ,without_api_service
+build build-openwrt:
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o $(OUT)/spoofskipper ./cmd/spoofskipper
 
 test:

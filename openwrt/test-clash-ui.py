@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-script = runpy.run_path(str(Path(__file__).with_name("stage-dashboard.py")))
+script = runpy.run_path(str(Path(__file__).with_name("stage-clash-ui.py")))
 
 
-class StageDashboard(unittest.TestCase):
+class StageClashUI(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -27,7 +27,6 @@ class StageDashboard(unittest.TestCase):
             if index:
                 archive.writestr(f"{root}/index.html", '<script src="./assets/main.js"></script>')
             archive.writestr(f"{root}/assets/main.js", "void 0;")
-            archive.writestr(f"{root}/licenses/NotoColorEmoji-OFL.txt", "font license\n")
             if extra is not None:
                 archive.writestr(extra, "test")
         return path
@@ -47,15 +46,16 @@ class StageDashboard(unittest.TestCase):
         stage = script["stage"]
         with patch.dict(stage.__globals__, download=copy_fixture):
             stage(destination)
-        assets = destination / "dashboard"
-        licenses = destination / "dashboard-licenses"
+        assets = destination / "clash-ui"
+        licenses = destination / "clash-ui-licenses"
         self.assertIn("./assets/main.js", (assets / "index.html").read_text())
         self.assertEqual((assets / "assets/main.js").read_text(), "void 0;")
         self.assertEqual((assets / "assets/main.js").stat().st_mode & 0o777, 0o644)
         notice = (licenses / script["NOTICE"]).read_text()
         self.assertIn(script["PAGES_COMMIT"], notice)
         self.assertIn(script["SOURCE_COMMIT"], notice)
-        self.assertFalse((assets / ".etag").exists())
+        self.assertIn("no license file", notice)
+        self.assertIn(script["UPSTREAM_COMMIT"], notice)
         self.assertEqual((licenses / "LICENSE").read_text(), "license fixture\n")
 
     def test_verified_download(self):
@@ -84,11 +84,6 @@ class StageDashboard(unittest.TestCase):
     def test_requires_index(self):
         with self.assertRaisesRegex(ValueError, "missing dashboard file"):
             script["extract"](self.archive(index=False), self.root / "assets")
-
-    def test_rejects_etag(self):
-        root = script["ARCHIVE_ROOT"]
-        with self.assertRaisesRegex(ValueError, "must not contain"):
-            script["extract"](self.archive(extra=f"{root}/.etag"), self.root / "assets")
 
     def test_rejects_other_root(self):
         with self.assertRaisesRegex(ValueError, "unsafe dashboard archive entry"):

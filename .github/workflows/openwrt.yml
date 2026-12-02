@@ -51,7 +51,7 @@ jobs:
           shellcheck openwrt/feed/*.sh
           python3 openwrt/feed/test-release.py
           bash openwrt/test-init.sh
-          python3 openwrt/test-dashboard.py
+          python3 openwrt/test-clash-ui.py
       - name: Vet and race-test the release revision
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         run: make -C engine vet test
@@ -74,7 +74,7 @@ jobs:
           fi
           [[ "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-          make -C engine build OUT="$binary_dir"
+          make -C engine build-openwrt OUT="$binary_dir"
           CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
             -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
           bash openwrt/build.sh "$OPENWRT_SDK_DIR" "$PACKAGE_VERSION" \
