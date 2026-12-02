@@ -302,7 +302,7 @@ fallback; keep the configured proxy and DNS dependencies reachable.
 
 For native OpenWrt installation, use the [signed APK repository](openwrt/README.md).
 The engine package includes procd supervision; an optional UI package supplies
-local Clash dashboard assets. Router DNS, firewall and persistent FakeIP routing
+the official sing-box dashboard assets. Router DNS, firewall and persistent FakeIP routing
 require explicit configuration as described in the package documentation.
 
 ### finding a strategy
