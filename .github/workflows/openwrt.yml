@@ -51,7 +51,7 @@ jobs:
           shellcheck openwrt/feed/*.sh
           python3 openwrt/feed/test-release.py
           bash openwrt/test-init.sh
-          python3 openwrt/test-clash-ui.py
+          python3 openwrt/test-dashboard.py
       - name: Vet and race-test the release revision
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         run: make -C engine vet test
