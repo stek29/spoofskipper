@@ -351,7 +351,7 @@ func TestFetchBounds(t *testing.T) {
 	served.set("big", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(strings.Repeat("x", MaxBodyBytes+1)))
 	})
-	if _, _, err := fetcher.Fetch(context.Background(), server.URL+"/big", nil); err != ErrBodyTooLarge {
+	if _, _, err := fetcher.Fetch(context.Background(), server.URL+"/big", nil); !errors.Is(err, ErrBodyTooLarge) {
 		t.Fatalf("big body: %v", err)
 	}
 	served.set("ok", body(" ok\n"))
@@ -370,11 +370,11 @@ func TestFetchBounds(t *testing.T) {
 	if _, _, err := fetcher.Fetch(ctx, server.URL+"/ok", nil); err != ErrFetchDeadline {
 		t.Fatalf("cancelled: %v", err)
 	}
-	if _, _, err := fetcher.Fetch(context.Background(), server.URL+"/missing?token=private", nil); err != ErrHTTPStatus ||
+	if _, _, err := fetcher.Fetch(context.Background(), server.URL+"/missing?token=private", nil); !errors.Is(err, ErrHTTPStatus) ||
 		strings.Contains(err.Error(), "private") {
 		t.Fatalf("status error: %v", err)
 	}
-	if _, _, err := fetcher.Fetch(context.Background(), "http://127.0.0.1:1/?token=private", nil); err != ErrFetchFailed {
+	if _, _, err := fetcher.Fetch(context.Background(), "http://127.0.0.1:1/?token=private", nil); !errors.Is(err, ErrFetchFailed) {
 		t.Fatalf("dial error: %v", err)
 	}
 }
