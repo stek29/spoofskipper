@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package subs fetches subscriptions, keeps each provider's last-good
-// snapshot in the Python manager's on-disk format, and merges them for
+// snapshot as JSON files under the state directory, and merges them for
 // rendering. Link parsing and tag transforms live in the links and transform
 // subpackages.
 package subs
@@ -20,7 +20,7 @@ import (
 	"github.com/stek29/spoofskipper/engine/internal/subs/transform"
 )
 
-// SnapshotPath is where the Python manager keeps a provider's snapshot.
+// SnapshotPath is where a provider's snapshot is stored.
 func SnapshotPath(stateDir, prefix string) string {
 	sum := sha256.Sum256([]byte(prefix))
 	return filepath.Join(stateDir, "providers", hex.EncodeToString(sum[:])+".json")
@@ -29,7 +29,7 @@ func SnapshotPath(stateDir, prefix string) string {
 // Output is one provider's (or the merged) subscription output.
 type Output = transform.Output
 
-// Snapshot is a provider's last-good output, in the Python manager's format.
+// Snapshot is a provider's last-good output.
 type Snapshot struct {
 	Provider  string  `json:"provider"`
 	FetchedAt float64 `json:"fetched_at"`
@@ -93,7 +93,7 @@ func readFlatSnapshot(stateDir, prefix string) (*Snapshot, error) {
 	return &snapshot, nil
 }
 
-// WriteSnapshot stores one snapshot in the Python manager's format.
+// WriteSnapshot stores one snapshot.
 func WriteSnapshot(stateDir string, s *Snapshot) error {
 	if s == nil {
 		return errors.New("invalid provider snapshot")

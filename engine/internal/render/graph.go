@@ -73,7 +73,7 @@ func graphEntries(config Config) ([]map[string]any, error) {
 				}
 			}
 			for _, key := range []string{"detour", "default"} {
-				// null is accepted like Python's falsy checks.
+				// null is accepted as unset.
 				if value := entry[key]; value != nil {
 					if _, ok := value.(string); !ok {
 						return nil, errors.New("detour and default must be tags")

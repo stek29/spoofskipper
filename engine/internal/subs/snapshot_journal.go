@@ -38,7 +38,7 @@ func readSnapshotJournal(dir string) (map[string]*Snapshot, error) {
 }
 
 // publishSnapshots returns committed once the whole batch becomes visible.
-// The journal remains authoritative until the Python-format files are durable.
+// The journal remains authoritative until the snapshot files are durable.
 func publishSnapshots(ctx context.Context, stateDir string, batch map[string]*Snapshot, verify func() error) (committed bool, err error) {
 	for prefix, snapshot := range batch {
 		if !validSnapshot(prefix, snapshot) {
@@ -97,7 +97,7 @@ func publishSnapshots(ctx context.Context, stateDir string, batch map[string]*Sn
 }
 
 func materializeSnapshots(ctx context.Context, stateDir string, dir *os.File, snapshots map[string]*Snapshot) error {
-	// Persist the journal before any of the legacy paths can change.
+	// Persist the journal before any snapshot file can change.
 	if err := dir.Sync(); err != nil {
 		return err
 	}

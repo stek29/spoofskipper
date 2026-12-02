@@ -56,7 +56,7 @@ func PathDigest(path PathIdentity) string {
 }
 
 func appendPath(data *strings.Builder, path PathIdentity) {
-	// Keep the version 1 Python tuple layout and its spaced separators.
+	// Keep the version 1 tuple layout and its spaced separators.
 	tag, _ := canonicalJSON(path.Key.Tag)
 	key, _ := canonicalJSON(path.Key.Digest)
 	data.WriteString("[[" + tag + ", " + key + "], [")
@@ -81,7 +81,7 @@ func canonicalJSON(value any) (string, error) {
 	if err := encoder.Encode(value); err != nil {
 		return "", err
 	}
-	// encoding/json sorts map keys. Escape non-ASCII like the Python digest.
+	// encoding/json sorts map keys. Escape non-ASCII as the version 1 digest does.
 	var result strings.Builder
 	appendEscape := func(r rune) {
 		const digits = "0123456789abcdef"
