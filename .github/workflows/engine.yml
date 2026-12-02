@@ -1,13 +1,14 @@
 name: Engine
 on:
   push:
-    paths: &paths
+    paths:
       - 'engine/**'
       - 'config/sing/*.jsonnet'
       - '.env'
       - '.github/workflows/engine.yml'
+  # No path filter on pull_request: `test` and `build` are required checks and
+  # must always report. Each job detects relevant changes itself.
   pull_request:
-    paths: *paths
 permissions:
   contents: read
 jobs:
@@ -18,24 +19,60 @@ jobs:
         working-directory: engine
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Detect relevant changes
+        id: changes
+        run: |
+          # PRs always report this check; heavy steps run only when relevant paths changed.
+          # On pull_request the checkout is the merge commit, so HEAD^1 is the base tip.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] ||
+             git diff --name-only HEAD^1 HEAD | grep -Eq '^(engine/|config/sing/[^/]*\.jsonnet$|\.env$|\.github/workflows/engine\.yml$)'; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo run=false >> "$GITHUB_OUTPUT"
+            echo 'No relevant changes; skipping.'
+          fi
       - uses: actions/setup-go@v7
+        if: steps.changes.outputs.run == 'true'
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
-      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - run: make vet
-      - run: make test
+      - if: steps.changes.outputs.run == 'true'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - if: steps.changes.outputs.run == 'true'
+        run: make vet
+      - if: steps.changes.outputs.run == 'true'
+        run: make test
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Detect relevant changes
+        id: changes
+        run: |
+          # PRs always report this check; heavy steps run only when relevant paths changed.
+          # On pull_request the checkout is the merge commit, so HEAD^1 is the base tip.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] ||
+             git diff --name-only HEAD^1 HEAD | grep -Eq '^(engine/|config/sing/[^/]*\.jsonnet$|\.env$|\.github/workflows/engine\.yml$)'; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo run=false >> "$GITHUB_OUTPUT"
+            echo 'No relevant changes; skipping.'
+          fi
       - uses: actions/setup-go@v7
+        if: steps.changes.outputs.run == 'true'
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
-      - run: make -C engine cross
-      - run: ls -l engine/bin
-      - uses: actions/upload-artifact@v7
+      - if: steps.changes.outputs.run == 'true'
+        run: make -C engine cross
+      - if: steps.changes.outputs.run == 'true'
+        run: ls -l engine/bin
+      - if: steps.changes.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
         with:
           name: spoofskipper-linux
           path: engine/bin/spoofskipper-linux-*
