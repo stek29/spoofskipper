@@ -1,4 +1,7 @@
 // The site's metadata and optional builder overrides are private.
+// The service (`serve`) requires private `runtime.egress`, e.g.
+//   runtime: { egress: { dns_server: '192.0.2.53:53', bypass_mark: 32 } }
+// provider DNS and HTTP then use system policy routing; see engine/README.md.
 local private = import 'local-spoofskipper.jsonnet';
 
 local default_config = {
@@ -156,6 +159,7 @@ local default_config = {
   providers: std.get(private, 'providers', {}),
   selection: std.get(private, 'selection', {}),
   probes: std.get(private, 'probes', {}),
+  // Dashboard, revision timeout and the mandatory service egress policy.
   runtime: std.get(private, 'runtime', {}),
 
   sing_box(subscriptions)::

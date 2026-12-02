@@ -200,7 +200,7 @@ before requesting reload.
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
 | `selection` | `managed_selectors`, aliases, weights, priorities, per-provider rotation and shortlist policy |
 | `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
-| `runtime` | Dashboard address, revision timeout, optional provider egress policy |
+| `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve) |
 
 Omit metadata fields to use defaults. Probe timing, throughput budgets, worker
 counts, shutdown timeout and bootstrap backoff are fixed and rejected as
@@ -214,19 +214,20 @@ configuration.
 
 ### Provider DNS and egress
 
-Managed service configurations can opt into system policy routing with
-`runtime.egress: { mode: 'system', dns_server: '192.0.2.53:53', bypass_mark: 32 }`.
-The resolver address must be a literal IPv4 or bracketed IPv6 address and port;
-choose a reachable resolver independent of this engine. `bypass_mark` is optional
-and must be a nonzero unsigned 32-bit integer when supplied. Omission of the
-whole block preserves the container networking defaults.
+The managed service always uses system policy routing and requires
+`runtime.egress: { dns_server: '192.0.2.53:53', bypass_mark: 32 }`; `mode: 'system'`
+is accepted but optional. A profile without `dns_server` is rejected as invalid
+metadata and nothing starts. The resolver address must be a literal IPv4 or
+bracketed IPv6 address and port; choose a reachable resolver independent of this
+engine. `bypass_mark` is optional and must be a nonzero unsigned 32-bit integer
+when supplied. `check`, `render` and `run` do not need the block.
 
 This policy applies to provider HTTP and DNS before startup, during refresh,
 and after recovery. TLS still verifies the provider hostname. Native routing
 uses the same default mark with automatic interface detection disabled;
 conflicting native bind/mark policies and TUN automatic routing are rejected.
 Authored resource download detours remain in effect. Capture profiles require
-system mode and a matching capture bypass mark.
+this policy with a matching capture bypass mark.
 
 Changing this policy requires a service restart. Restrictive dashboard/probe
 changes still take effect when a live egress change is rejected. Before starting

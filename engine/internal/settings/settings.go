@@ -156,7 +156,8 @@ var errInvalid = errors.New("invalid manager settings")
 var errInvalidEgress = errors.New("invalid runtime.egress policy")
 
 // EgressPolicy is comparable so the manager can reject ownership changes
-// while the current core is running. Its zero value selects legacy egress.
+// while the current core is running. The managed service requires a valid policy;
+// the zero value (no runtime.egress) is only meaningful to check, render and run.
 type EgressPolicy struct {
 	Mode       string         `json:"mode"`
 	BypassMark uint32         `json:"bypass_mark,omitempty"`
@@ -173,7 +174,7 @@ func (p *EgressPolicy) UnmarshalJSON(data []byte) error {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&raw); err != nil || raw.Mode != "system" || (raw.BypassMark != nil && *raw.BypassMark == 0) {
+	if err := decoder.Decode(&raw); err != nil || raw.Mode != "" && raw.Mode != "system" || (raw.BypassMark != nil && *raw.BypassMark == 0) {
 		return errInvalidEgress
 	}
 	endpoint, err := netip.ParseAddrPort(raw.DNSServer)
@@ -183,7 +184,7 @@ func (p *EgressPolicy) UnmarshalJSON(data []byte) error {
 		(ip.Is6() && ip.IsLinkLocalUnicast()) {
 		return errInvalidEgress
 	}
-	*p = EgressPolicy{Mode: raw.Mode, DNSServer: netip.AddrPortFrom(ip, endpoint.Port())}
+	*p = EgressPolicy{Mode: "system", DNSServer: netip.AddrPortFrom(ip, endpoint.Port())}
 	if raw.BypassMark != nil {
 		p.BypassMark = *raw.BypassMark
 	}

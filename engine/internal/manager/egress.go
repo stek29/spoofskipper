@@ -18,6 +18,7 @@ var errSavedEgress = errors.New("saved core has incompatible egress ownership")
 // format. Like errSavedEgress it is retained on disk and stays dormant until a
 // fresh render of the (migrated) profile has started.
 var errSavedCapture = errors.New("saved core uses the removed capture format")
+var errEgressRequired = errors.New("runtime.egress with dns_server is required to serve")
 var errEgressRestart = errors.New("runtime.egress changed; restart the service")
 
 func matchesMark(value any, expected uint32) bool {
@@ -128,5 +129,5 @@ func validatePreparedEgress(core *engine.PreparedConfig, policy settings.EgressP
 	if policy.SystemRouting() {
 		return validateNativeEgress(core.Options(), policy)
 	}
-	return nil
+	return nil // check, render and run without a policy use native routing options.
 }

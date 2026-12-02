@@ -46,7 +46,7 @@ func TestProviderStatusActivationFailureAndSupersession(t *testing.T) {
 		if invalid {
 			outbound = "[{type:'unknown-protocol',tag:'invalid'}]"
 		}
-		return fmt.Sprintf(`{schema_version:1,providers:{subscriptions:[{prefix:'provider',url:%q,headers:{'X-Hwid':'private-hwid'}}]},sing_box(subscriptions)::{outbounds:%s}}`, provider.URL+"?token=private-token", outbound)
+		return fmt.Sprintf(`{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},providers:{subscriptions:[{prefix:'provider',url:%q,headers:{'X-Hwid':'private-hwid'}}]},sing_box(subscriptions)::{outbounds:%s}}`, provider.URL+"?token=private-token", outbound)
 	}
 	s, write := startServiceFixture(t, directRevision("initial"), nil)
 	waitService(t, s, func(status Status) bool { return status.Running && !status.Refreshing })

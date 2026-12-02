@@ -164,7 +164,7 @@ func runtimeConfig(config render.Config, egress settings.EgressPolicy) error {
 			return err
 		}
 	} else if _, ok := r["auto_detect_interface"]; !ok {
-		// Container egress follows the main default route.
+		// Without a policy (check, render, run) sing-box detects the interface.
 		r["auto_detect_interface"] = true
 	}
 	outbounds, _ := config["outbounds"].([]any)
@@ -274,22 +274,11 @@ func (f coreFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
 			return nil, errSavedEgress
 		}
 		mark, marked := entry["routing_mark"]
-		if marked != f.egress.SystemRouting() || marked && !matchesMark(mark, f.egress.BypassMark) {
+		if !marked || !matchesMark(mark, f.egress.BypassMark) || len(entry) != 3 {
 			return nil, errSavedEgress
 		}
-		expectedFields := 2
-		if marked {
-			expectedFields++
-		}
-		if len(entry) != expectedFields {
-			return nil, errSavedEgress
-		}
-	} else if f.egress.SystemRouting() {
-		return nil, errSavedEgress
 	} else {
-		if err := runtimeConfig(config, f.egress); err != nil {
-			return nil, err
-		}
+		return nil, errSavedEgress
 	}
 	setTunStack(config)
 	core, err := engine.PrepareConfig(f.ctx, config)

@@ -5,6 +5,7 @@ package manager
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -160,11 +161,23 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
 	}
 	stopRecovered()
 
-	// A restart into legacy mode must also skip the persisted router core.
+	// A restart must also skip a persisted router core owned by another bypass mark.
 	// Exercise the same check when a marker selects the previous generation.
 	savedPath := filepath.Join(dir, "sing.json")
 	saved, err := os.ReadFile(savedPath)
 	if err != nil {
+		t.Fatal(err)
+	}
+	var foreign map[string]any
+	if err := json.Unmarshal(saved, &foreign); err != nil {
+		t.Fatal(err)
+	}
+	for _, outbound := range foreign["outbounds"].([]any) {
+		if entry := outbound.(map[string]any); entry["routing_mark"] != nil {
+			entry["routing_mark"] = 5
+		}
+	}
+	if saved, err = json.Marshal(foreign); err != nil {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(dir, "activating")
@@ -177,7 +190,7 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{schema_version:1,sing_box(subscriptions)::error 'fixture'}`)
+	write(fmt.Sprintf(`{schema_version:1,runtime:{egress:{mode:'system',dns_server:%q}},sing_box(subscriptions)::error 'fixture'}`, resolver))
 	s, _ = start()
 	wait(s, "refresh_failed", false)
 	if savedStarts.Load() != 1 || savedRejected.Load() != 1 {

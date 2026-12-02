@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -107,17 +106,27 @@ func (s *Service) Status() any { return s.status.Load().(Status) }
 // ShutdownTimeout bounds process termination, not a live core replacement.
 func (s *Service) ShutdownTimeout() time.Duration { return time.Duration(s.shutdownTimeout.Load()) }
 
+// refreshJob is one background refresh. The worker reports on a single ordered
+// channel: progress events, then one metadata event, then (after the loop sends
+// the egress permit on proceed) more progress and finally one result, after
+// which the channel is closed.
 type refreshJob struct {
 	cancel     context.CancelFunc
-	progress   chan providerProgress
-	metadata   chan *config.Generation
+	events     chan jobEvent
 	proceed    chan refreshEgress
-	result     chan *prepared
 	attempts   map[string]time.Time
 	cached     bool
 	force      bool
 	superseded bool
 	generation *config.Generation
+}
+
+// jobEvent carries exactly one of: provider progress, the loaded metadata (nil
+// when it is invalid), or the final result.
+type jobEvent struct {
+	progress   *providerProgress
+	generation *config.Generation
+	result     *prepared
 }
 
 type refreshEgress struct {
@@ -162,343 +171,52 @@ func (s *Service) Run(parent context.Context) (runErr error) {
 
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	attempts := map[string]time.Time{}
-	next := time.Now()
-	var backoff time.Duration
-	var job *refreshJob
-	var retry *prepared
-	var active activeRuntime
-	recoveryAttempted := false
-	providerStatus := &providerTracker{}
-	var dashboard string
-	cached, force := true, false
-	lastEvent := "manager_started"
-	lastUpdate := time.Now()
-	defer func() {
-		if job != nil {
-			job.cancel()
-			<-job.result
-		}
-	}()
-	update := func() {
-		_, stuck := render.RenderState()
-		s.status.Store(Status{Capture: lifecycle.captureStatus(), Running: lifecycle.Core != nil, Refreshing: job != nil, RenderStuck: stuck, LastEvent: lastEvent, LastUpdate: lastUpdate, CoreVersion: engine.Version(), Measurements: probes.Snapshot(time.Now()), PassiveTraffic: tracker.Snapshot(), Providers: providerStatus.snapshot(time.Now())})
+	st := &runState{
+		s: s, ctx: ctx, coreCtx: coreCtx, server: server, lifecycle: lifecycle, files: &files, probes: probes, tracker: tracker,
+		ticker: ticker, captureEvents: events,
+		attempts: map[string]time.Time{}, providerStatus: &providerTracker{}, next: time.Now(),
+		cached: true, lastEvent: "manager_started", lastUpdate: time.Now(),
 	}
-	restrict := func(cfg settings.Settings) {
-		probes.Restrict(cfg)
-		active.settings.ProbesEnabled = active.settings.ProbesEnabled && cfg.ProbesEnabled
-		active.settings.ManagedSelectors = slices.DeleteFunc(slices.Clone(active.settings.ManagedSelectors), func(tag string) bool {
-			return !active.settings.ProbesEnabled || !slices.Contains(cfg.ManagedSelectors, tag)
-		})
-		if dashboard != "" && dashboard != cfg.DashboardListen {
-			if err := server.Listen(""); err != nil {
-				s.options.Log("dashboard_close_failed", nil)
-			}
-			dashboard = ""
-		}
-	}
-	configure := func() {
-		if err := configureProbes(ctx, probes, lifecycle.Core, active); err != nil {
-			active.settings.ProbesEnabled = false
-			active.settings.ManagedSelectors = nil
-			s.options.Log("scheduler_configure_failed", nil)
-		}
-	}
-	request := func(command string) {
-		if command == "resync" {
-			lifecycle.capture.next = time.Time{}
-			files.next = time.Time{}
-			files.audit = time.Time{}
-			return
-		}
-		if job != nil {
-			job.superseded = true
-			job.cancel()
-		}
-		cached, force = command == "reload", command == "refresh"
-		retry = nil
-		next = time.Now()
-	}
-	drainRequests := func() {
-		for {
-			select {
-			case command := <-s.requests:
-				request(command)
-			default:
-				return
-			}
-		}
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		drainRequests()
-		if job == nil && !time.Now().Before(next) {
-			job = s.startRefresh(ctx, attempts, cached, force, retry)
-			cached, force = false, false
-		}
-		var progress <-chan providerProgress
-		var metadata <-chan *config.Generation
-		var results <-chan *prepared
-		if job != nil {
-			progress = job.progress
-			metadata = job.metadata
-			if metadata == nil {
-				results = job.result
-			}
-		}
-
-		update()
-		select {
-		case <-ctx.Done():
-			return nil
-		case command := <-s.requests:
-			request(command)
-		case <-events:
-			// Callbacks are postpublication and multiple tags can signal the same generation.
-			lifecycle.capture.next = time.Time{}
-		case req := <-s.installs:
-			err := files.refresh(req.ctx, lifecycle, req.tag, req.data)
-			if err != nil && lifecycle.active != nil && lifecycle.active.CapturePlan() != nil {
-				lifecycle.capture.status.SourceError = "source_install_failed"
-			} else if err == nil {
-				lifecycle.capture.status.SourceError = ""
-			}
-			req.done <- installResult{lifecycle.captureStatus(), err}
-			if errors.Is(err, ErrRecovery) {
-				return err
-			}
-		case event := <-progress:
-			if !job.superseded {
-				providerStatus.progress(event)
-			}
-		case generation := <-metadata:
-			job.metadata = nil
-			drainRequests()
-			if job.superseded {
-				continue
-			}
-			if generation == nil {
-				restrict(settings.Defaults())
-				s.options.Log("config_metadata_invalid", nil)
-				continue
-			}
-			job.generation = generation
-			s.shutdownTimeout.Store(int64(seconds(generation.Settings.ShutdownTimeout)))
-			restrict(generation.Settings)
-			egress := generation.Settings.Egress
-			if lifecycle.Core != nil && egress != active.settings.Egress {
-				job.proceed <- refreshEgress{err: errEgressRestart}
-				continue
-			}
-			var permit refreshEgress
-			if egress.SystemRouting() {
-				permit.dialer, permit.err = engine.SystemBootstrapDialer(egress)
-				if permit.err != nil {
-					job.proceed <- permit
-					continue
-				}
-			}
-			if !recoveryAttempted {
-				lifecycle.Factory = coreFactory{ctx: coreCtx, egress: egress}
-				lifecycle.startupTimeout = seconds(generation.Settings.RevisionTimeout)
-				if err := lifecycle.Recover(ctx); err != nil {
-					return err
-				}
-				recoveryAttempted = true
-				active.settings.Egress = egress
-			}
-			providerStatus.configure(generation.Providers)
-			permit.core = lifecycle.Core
-			job.proceed <- permit
-		case result := <-results:
-			drainRequests()
-			for len(job.progress) > 0 {
-				event := <-job.progress
-				if !job.superseded {
-					providerStatus.progress(event)
-				}
-			}
-			job.cancel()
-			if job.superseded {
-				job = nil
-				continue
-			}
-			generation := job.generation
-			cfg := settings.Defaults()
-			if generation != nil {
-				cfg = generation.Settings
-			}
-
-			quiesced := false
-			verified := false
-			if result.err == nil {
-				result.err = lifecycle.applyPrepared(ctx, result, func() error {
-					drainRequests()
-					if job.superseded {
-						return context.Canceled
-					}
-					probes.Invalidate()
-					quiesced = true
-					err := generation.Verify()
-					verified = true
-					drainRequests()
-					if job.superseded {
-						return context.Canceled
-					}
-					return err
-				})
-				if errors.Is(result.err, ErrRecovery) {
-					job = nil // The completed worker's result has already been consumed.
-					return result.err
-				}
-				if result.err == nil {
-					active = activeRuntime{settings: cfg, caPEM: generation.ProbeCAPEM, config: result.config, candidates: result.candidates}
-					configure()
-					if dashboard != cfg.DashboardListen {
-						if err := server.Listen(cfg.DashboardListen); err != nil {
-							s.options.Log("dashboard_listen_failed", nil)
-						} else {
-							dashboard = cfg.DashboardListen
-						}
-					}
-				} else if quiesced && lifecycle.Core != nil && !errors.Is(result.err, config.ErrInputsChanged) {
-					// A rollback can replace the core. Restore only the previously
-					// active policy that survived the metadata revocations.
-					configure()
-				}
-			}
-			if result.err != nil && generation != nil && !verified && !job.superseded &&
-				!errors.Is(result.err, render.ErrRenderBusy) && !errors.Is(result.err, render.ErrRenderTimeout) {
-				if err := generation.Verify(); err != nil {
-					result.err = err
-				}
-			}
-			if result.err != nil {
-				drainRequests()
-			}
-			if job.superseded {
-				job = nil
-				continue
-			}
-
-			lastUpdate = time.Now()
-			next = result.next
-			if errors.Is(result.err, config.ErrInputsChanged) || errors.Is(result.err, render.ErrRenderBusy) {
-				restrict(settings.Defaults())
-				retry = nil
-				cached, force = job.cached, job.force
-				next = lastUpdate.Add(250 * time.Millisecond)
-			} else if generation == nil || errors.Is(result.err, render.ErrRenderTimeout) {
-				cached, force = job.cached, job.force
-				retry = nil
-			} else {
-				attempts = job.attempts
-			}
-			job = nil
-
-			if result.err == nil {
-				lastEvent = "refresh_completed"
-				retry = nil
-				backoff = 0
-				providerStatus.activate(result, lastUpdate)
-				failure := ""
-				if err := result.commit(attempts); err != nil {
-					failure = "persistence"
-					lastEvent = "provider_persist_failed"
-					s.options.Log(lastEvent, nil)
-				} else {
-					next = result.next
-				}
-				providerStatus.finish(result, attempts, next, lastUpdate, failure, lifecycle.Core == nil)
-				continue
-			}
-
-			lastEvent = "refresh_failed"
-			if errors.Is(result.err, errEgressRestart) {
-				lastEvent = "egress_restart_required"
-				next = lastUpdate.Add(seconds(active.settings.RefreshSeconds))
-				s.options.Log(lastEvent, nil)
-				continue
-			}
-			fields := map[string]any{}
-			if s.options.Diagnostics {
-				fields["diagnostic"] = result.err.Error()
-			}
-			s.options.Log(lastEvent, fields)
-			if errors.Is(result.err, config.ErrInputsChanged) || errors.Is(result.err, render.ErrRenderBusy) {
-				providerStatus.finish(result, attempts, next, lastUpdate, "superseded", lifecycle.Core == nil)
-				continue
-			}
-			if lifecycle.Core == nil {
-				if generation != nil && !errors.Is(result.err, render.ErrRenderTimeout) {
-					retry = result
-				}
-				if backoff == 0 {
-					backoff = seconds(cfg.BootstrapBackoffSeconds)
-				}
-				limit := seconds(cfg.BootstrapBackoffMaxSeconds)
-				backoff = min(backoff, limit)
-				next = lastUpdate.Add(backoff)
-				backoff += min(backoff, limit-backoff)
-			} else if next.Before(lastUpdate.Add(5 * time.Second)) {
-				next = lastUpdate.Add(5 * time.Second)
-			}
-			providerStatus.finish(result, attempts, next, lastUpdate, "activation", lifecycle.Core == nil)
-		case now := <-ticker.C:
-			if err := lifecycle.reconcileCapture(ctx, false); errors.Is(err, ErrRecovery) {
-				return err
-			}
-			if err := files.poll(ctx, lifecycle, false); err != nil {
-				if errors.Is(err, ErrRecovery) {
-					return err
-				}
-				lifecycle.capture.status.SourceError = "source_refresh_failed"
-			}
-			if err := lifecycle.expireRetired(now); err != nil {
-				return err
-			}
-			probes.Tick(now)
-		}
-	}
+	defer st.stopJob()
+	return st.run()
 }
 
 func (s *Service) startRefresh(ctx context.Context, attempts map[string]time.Time, cached, force bool, retry *prepared) *refreshJob {
 	ctx, cancel := context.WithCancel(ctx)
 	job := &refreshJob{
-		cancel: cancel, metadata: make(chan *config.Generation, 1),
-		proceed: make(chan refreshEgress, 1), result: make(chan *prepared, 1), progress: make(chan providerProgress, 16),
+		cancel: cancel, events: make(chan jobEvent, 16), proceed: make(chan refreshEgress, 1),
 		attempts: maps.Clone(attempts), cached: cached, force: force,
 	}
-	metadata := job.metadata
 	go func() {
-		defer close(job.result)
+		defer close(job.events)
 		generation, err := config.Load(ctx, s.options.ConfigDir, s.options.Config, s.options.Diagnostics)
 		if err == nil {
 			err = generation.Verify()
 		}
+		if err == nil && !generation.Settings.Egress.SystemRouting() {
+			err = errEgressRequired
+		}
 		if err != nil {
-			metadata <- nil
-			job.result <- &prepared{err: err}
+			job.events <- jobEvent{}
+			job.events <- jobEvent{result: &prepared{err: err}}
 			return
 		}
-		metadata <- generation
+		job.events <- jobEvent{generation: generation}
 		select {
 		case <-ctx.Done():
-			job.result <- &prepared{err: ctx.Err()}
+			job.events <- jobEvent{result: &prepared{err: ctx.Err()}}
 		case permit := <-job.proceed:
 			if permit.err != nil {
-				job.result <- &prepared{err: permit.err, next: time.Now().Add(seconds(generation.Settings.RefreshSeconds))}
+				job.events <- jobEvent{result: &prepared{err: permit.err, next: time.Now().Add(seconds(generation.Settings.RefreshSeconds))}}
 				return
 			}
-			job.result <- s.refresh(ctx, permit, generation, job.attempts, cached, force, retry, func(event providerProgress) {
+			result := s.refresh(ctx, permit, generation, job.attempts, cached, force, retry, func(event providerProgress) {
 				select {
-				case job.progress <- event:
+				case job.events <- jobEvent{progress: &event}:
 				case <-ctx.Done():
 				}
 			})
+			job.events <- jobEvent{result: result}
 		}
 	}()
 	return job
@@ -511,23 +229,7 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 		result.err = err
 		return result
 	}
-	var dial func(context.Context, string, string) (net.Conn, error)
-	if egress.dialer != nil {
-		dial = egress.dialer.DialContext
-	} else if egress.core != nil {
-		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			return egress.core.DialContext(ctx, engine.UplinkTag, network, address)
-		}
-	} else {
-		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			d, err := engine.BootstrapDialer(0)
-			if err != nil {
-				return nil, err
-			}
-			return d.DialContext(ctx, network, address)
-		}
-	}
-	transport := &http.Transport{DialContext: dial, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: egress.dialer.DialContext, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
 	if err != nil {

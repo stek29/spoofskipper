@@ -74,6 +74,7 @@ func TestEgressPolicyValidation(t *testing.T) {
 		`{"mode":"system","dns_server":"192.0.2.1:53","bypass_mark":4294967296}`,
 		`{"mode":"system","dns_server":"192.0.2.1:53","bypass_mark":null}`,
 		`{"mode":"system","dns_server":"192.0.2.1:53","interface":"wan"}`,
+		`{"mode":"system"}`,
 	} {
 		if _, err := ParseConfig(map[string]json.RawMessage{"egress": json.RawMessage(body)}); err == nil || err.Error() != "invalid runtime.egress policy" {
 			t.Errorf("invalid egress %s: %v", body, err)
@@ -83,7 +84,10 @@ func TestEgressPolicyValidation(t *testing.T) {
 	if err != nil || !s.Egress.SystemRouting() || s.Egress.BypassMark != ^uint32(0) || s.Egress.DNSServer.String() != "[2001:db8::1]:53" {
 		t.Fatalf("valid egress = %#v, %v", s.Egress, err)
 	}
+	if s, err := ParseConfig(map[string]json.RawMessage{"egress": json.RawMessage(`{"dns_server":"192.0.2.1:53"}`)}); err != nil || !s.Egress.SystemRouting() {
+		t.Fatalf("omitted mode = %#v, %v", s.Egress, err)
+	}
 	if Defaults().Egress.SystemRouting() {
-		t.Fatal("existing defaults should use legacy egress")
+		t.Fatal("defaults carry no egress policy")
 	}
 }

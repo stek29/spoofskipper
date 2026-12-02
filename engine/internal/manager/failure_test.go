@@ -35,7 +35,7 @@ func TestFailedCoreFactoryStartReturnsNilCore(t *testing.T) {
 
 func TestServiceRecoversAfterBootstrapFailure(t *testing.T) {
 	failed := make(chan struct{}, 1)
-	source := `{schema_version:1,sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}],route:{rule_set:[{type:'remote',tag:'bad',format:'source',url:'file:///invalid'}]}}}`
+	source := `{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}],route:{rule_set:[{type:'remote',tag:'bad',format:'source',url:'file:///invalid'}]}}}`
 	s, write := startServiceFixture(t, source, func(event string, _ map[string]any) {
 		if event == "activation_failed" {
 			select {
@@ -62,7 +62,7 @@ func TestServicePanicAfterWorkerResultUnwinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	source := `{schema_version:1,sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}],route:{rule_set:[{type:'remote',tag:'bad',format:'source',url:'file:///invalid'}]}}}`
+	source := `{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(subscriptions)::{outbounds:[{type:'direct',tag:'direct'}],route:{rule_set:[{type:'remote',tag:'bad',format:'source',url:'file:///invalid'}]}}}`
 	if err := os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}

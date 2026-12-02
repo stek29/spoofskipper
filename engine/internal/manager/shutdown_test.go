@@ -14,7 +14,7 @@ func TestShutdownTimeoutUsesFixedDefault(t *testing.T) {
 	if s.ShutdownTimeout() != seconds(settings.Defaults().ShutdownTimeout) {
 		t.Fatal("wrong startup deadline")
 	}
-	service, _ := startServiceFixture(t, `{schema_version:1,sing_box(s)::{outbounds:[{type:'direct',tag:'direct'}]}}`, nil)
+	service, _ := startServiceFixture(t, `{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53'}},sing_box(s)::{outbounds:[{type:'direct',tag:'direct'}]}}`, nil)
 	waitService(t, service, func(st Status) bool { return st.Running && !st.Refreshing })
 	if service.ShutdownTimeout() != seconds(settings.Defaults().ShutdownTimeout) {
 		t.Fatal("fixed shutdown deadline changed")
