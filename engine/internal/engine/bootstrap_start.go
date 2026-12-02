@@ -5,7 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
-	"maps"
+	"slices"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -36,7 +36,6 @@ func StartBootstrap(lifetime, startup context.Context, cfg *PreparedConfig, prev
 	if err != nil {
 		return nil, coreError(lifetime, err, "invalid bootstrap resource configuration")
 	}
-	previous = validBootstrapChoices(options, previous)
 	choices := previous
 	var winners map[string]string
 	if len(resources) > 0 {
@@ -103,15 +102,7 @@ func finishBootstrapCore(instance *Instance, err error, cancel context.CancelFun
 }
 
 func includesChoice(members []string, target string) bool {
-	if target == "" {
-		return false
-	}
-	for _, member := range members {
-		if member == target {
-			return true
-		}
-	}
-	return false
+	return target != "" && slices.Contains(members, target)
 }
 
 func bootstrapMiniOptions(options option.Options) option.Options {
@@ -130,27 +121,6 @@ func bootstrapMiniOptions(options option.Options) option.Options {
 		options.Route.FindNeighbor = false
 	}
 	return options
-}
-
-func validBootstrapChoices(options option.Options, choices map[string]string) map[string]string {
-	if len(choices) == 0 {
-		return nil
-	}
-	valid := maps.Clone(choices)
-	for tag := range valid {
-		keep := false
-		for _, outbound := range options.Outbounds {
-			if outbound.Tag == tag {
-				selector, ok := outbound.Options.(*option.SelectorOutboundOptions)
-				keep = ok && includesChoice(selector.Outbounds, valid[tag])
-				break
-			}
-		}
-		if !keep {
-			delete(valid, tag)
-		}
-	}
-	return valid
 }
 
 func bootstrapDNSRuleSets(rules []option.DNSRule, tags map[string]bool) {
