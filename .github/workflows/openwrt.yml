@@ -1,13 +1,14 @@
 name: OpenWrt APK
 on:
   push:
-    paths: &paths
+    paths:
       - 'engine/**'
       - 'openwrt/**'
       - '.env'
       - '.github/workflows/openwrt.yml'
+  # No path filter on pull_request: `build` is a required check and must always
+  # report. The job detects relevant changes itself and skips the SDK build.
   pull_request:
-    paths: *paths
   workflow_dispatch:
     inputs:
       package_version:
@@ -34,16 +35,32 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Detect relevant changes
+        id: changes
+        run: |
+          # PRs always report this check; the SDK build runs only when relevant paths changed.
+          # On pull_request the checkout is the merge commit, so HEAD^1 is the base tip.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] ||
+             git diff --name-only HEAD^1 HEAD | grep -Eq '^(engine/|openwrt/|\.env$|\.github/workflows/openwrt\.yml$)'; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo run=false >> "$GITHUB_OUTPUT"
+            echo 'No relevant changes; skipping.'
+          fi
       - uses: actions/setup-go@v7
+        if: steps.changes.outputs.run == 'true'
         with:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
       - name: Install SDK prerequisites
+        if: steps.changes.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential file gawk libncurses-dev python3-setuptools rsync shellcheck unzip wget zstd
       - name: Check package scripts
+        if: steps.changes.outputs.run == 'true'
         run: |
           shellcheck openwrt/build.sh openwrt/test-init.sh \
             openwrt/package/files/spoofskipper.init openwrt/package/files/spoofskipper.hotplug \
@@ -56,8 +73,10 @@ jobs:
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
         run: make -C engine vet test
       - name: Fetch the pinned OpenWrt SDK
+        if: steps.changes.outputs.run == 'true'
         run: bash openwrt/feed/fetch-sdk.sh
       - name: Build and verify both APKs
+        if: steps.changes.outputs.run == 'true'
         id: package
         env:
           PACKAGE_VERSION: ${{ inputs.package_version }}
@@ -118,6 +137,7 @@ jobs:
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
+        if: steps.changes.outputs.run == 'true'
         with:
           name: spoofskipper-openwrt-aarch64_cortex-a53
           path: ${{ runner.temp }}/openwrt-artifacts/
