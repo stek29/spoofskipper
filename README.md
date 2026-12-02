@@ -237,15 +237,6 @@ services:
         driver_opts:
           com.docker.network.endpoint.sysctls: >-
             net.ipv6.conf.IFNAME.accept_ra=2
-  sing-tun:
-    networks:
-      default:
-        ipv4_address: '192.168.1.3'
-        mac_address: '02:ca:fe:ba:be:03'
-        ipv6_address: 'fc00:::ca:feff:feba:be03'
-        driver_opts:
-          com.docker.network.endpoint.sysctls: >-
-            net.ipv6.conf.IFNAME.accept_ra=2
 
 networks:
   default:
@@ -260,15 +251,14 @@ networks:
         - subnet: 'fc00::/64'
 ```
 
-route `fakeip` and `nat64` ranges for corresponding containers on your network (static routes are enough)
+route the `nat64` range to the `zapret` container (and the engine's `fakeip` range to the engine host) on your network (static routes are enough)
 
 ### run
-The `sing-tun` service runs the Go engine with embedded sing-box. Its image tag
-combines the engine release counter and the pinned sing-box fork version, for
-example `v9-sb1.14.6-ss.1`. After testing engine image changes, bump
-`VERSION_ENGINE` in `.env` and run `python3 scripts/engine-image-tag.py --write`.
+The Go engine with embedded sing-box is no longer shipped as a container; install
+it natively from the signed APK repository (see below). The compose file runs only
+the `zapret`, `unbound` and `tayga` containers.
 
-The other images are built and published to GHCR from the pinned versions in
+These images are built and published to GHCR from the pinned versions in
 `.env`. Their tags combine the upstream revision and the local package version.
 
 ```sh
@@ -296,15 +286,6 @@ docker compose up -d
 or with overrides:
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
-```
-
-Use the engine's control socket from inside the container. `reload` rereads
-configuration and saved snapshots. `refresh` fetches subscriptions immediately.
-
-```sh
-docker compose exec sing-tun spoofskipper ctl status
-docker compose exec sing-tun spoofskipper ctl reload
-docker compose exec sing-tun spoofskipper ctl refresh
 ```
 
 The optional static status page shows provider refreshes and reported quota,

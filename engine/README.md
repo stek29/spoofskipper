@@ -8,8 +8,9 @@ This directory is a separate Go module licensed **GPL-3.0-or-later** (see
 
 ## Manager
 
-`spoofskipper serve` reads configuration from `/config` and stores state
-under `/data`. Use `-config-dir` and `-state-dir` to change those paths.
+`spoofskipper serve` reads configuration from `-config-dir` (default `/config`)
+and stores state under `-state-dir` (default `/data`). The OpenWrt package passes
+its own paths.
 It starts from the saved configuration when available. Eligible subscription
 changes replace proxy leaves and managed selector memberships together,
 preserving the core and its listeners. Other changes recreate the core,
@@ -350,29 +351,6 @@ live local-source updates, and reports core/kernel convergence in `status.captur
 Standalone `run` does not install capture. See the backend documentation for
 required privileges, egress configuration, update semantics, and offload limits.
 
-## Container image
-
-The **Engine image** workflow builds and smoke-tests the container on
-branches and pull requests. It publishes `ghcr.io/stek29/spoofskipper/engine`
-for Linux amd64 and arm64 on `master` after vet and race tests pass. CI checks
-that `ENGINE_IMAGE_TAG` in `.env` matches `VERSION_ENGINE` and the sing-box fork
-replacement version in `engine/go.mod`. Compose uses that checked tag, for
-example `v9-sb1.14.6-ss.1`.
-
-After testing changes to engine image inputs, bump `VERSION_ENGINE` and run
-`python3 scripts/engine-image-tag.py --write` from the repository root.
-
-The image contains the static Go binary and CA certificates. It starts `serve` by default, uses the existing `/config` and
-`/data` mount points, and provides `/reload` and `/refresh` as control socket
-clients. A TUN deployment still needs the container's existing network
-access and permissions.
-
-Build and check the image locally from `engine/`.
-
-```sh
-docker build -t spoofskipper-engine:local .
-docker run --rm --network none spoofskipper-engine:local version
-```
 
 ## Build and test
 
