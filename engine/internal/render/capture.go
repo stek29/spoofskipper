@@ -3,32 +3,32 @@
 package render
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
 
-	"github.com/sagernet/sing-box/option"
-	singjson "github.com/sagernet/sing/common/json"
+	"github.com/stek29/spoofskipper/engine/internal/capture"
 )
 
-// ApplyCapture converts the engine-only capture list into sing-box route rules.
-// The list is inserted as a block before the first terminal default rule with
-// only an inbound match (or no match), provided it covers a captured inbound.
-// Other existing rules retain their order and route.final remains the fallback.
+// ApplyCapture expands the engine-only `capture` object into sing-box route
+// rules. The rules are inserted as one block before the first terminal route
+// rule (route, bypass with outbound, reject, hijack-dns), so only sniff,
+// resolve and route-options rules may precede it. Other existing rules retain
+// their order and route.final remains the fallback.
+//
+// Without a kernel block the capture object is consumed. With one it stays in
+// the configuration so the engine can derive the nftables classifier from the
+// very same rules (capture.Compile).
 func ApplyCapture(config Config) error {
+	if err := capture.RejectLegacy(config); err != nil {
+		return err
+	}
 	raw, present := config["capture"]
 	if !present {
 		return nil
 	}
-	entries, ok := raw.([]any)
-	if !ok || entries == nil {
-		return errors.New("capture must be an array")
-	}
-	if len(entries) == 0 {
-		delete(config, "capture")
-		return nil
+	spec, err := capture.Parse(raw)
+	if err != nil {
+		return err
 	}
 	graph, err := NewGraph(config)
 	if err != nil {
@@ -46,17 +46,24 @@ func ApplyCapture(config Config) error {
 	if err != nil {
 		return err
 	}
-
-	captured := make(map[string]bool)
-	generated := make([]any, 0, len(entries))
-	for _, entry := range entries {
-		rule, inbound, err := captureRule(entry, inbounds, ruleSets, graph)
-		if err != nil {
-			return err
-		}
-		captured[inbound] = true
-		generated = append(generated, rule)
+	if inbounds[spec.Inbound]["type"] != "tun" {
+		return errors.New("capture requires a known tun inbound")
 	}
+	for _, rule := range spec.Rules {
+		for _, tag := range rule.RuleSets {
+			if ruleSets[tag] == nil {
+				return errors.New("capture references an unknown rule set")
+			}
+		}
+		if graph.Entries[rule.Outbound] == nil {
+			return errors.New("capture requires a known outbound or endpoint")
+		}
+		if len(rule.ExcludeSource) > 0 && graph.Entries[rule.ExcludeOutbound] == nil {
+			return errors.New("capture requires a known exclude_outbound")
+		}
+	}
+	generated := spec.RouteRules()
+
 	var rules []any
 	if rawRules, present := route["rules"]; present {
 		rules, ok = rawRules.([]any)
@@ -64,9 +71,12 @@ func ApplyCapture(config Config) error {
 			return errCaptureRouteRules
 		}
 	}
+	// The block goes ahead of every terminal rule so no earlier rule can route
+	// captured traffic away from what the classifier steers. A non-terminal
+	// rule after the first terminal one still applies after the block.
 	position := len(rules)
 	for i, rule := range rules {
-		terminal, err := captureCatchall(rule, captured)
+		terminal, err := captureTerminal(rule)
 		if err != nil {
 			return err
 		}
@@ -79,7 +89,9 @@ func ApplyCapture(config Config) error {
 	combined = append(combined, generated...)
 	combined = append(combined, rules[position:]...)
 	route["rules"] = combined
-	delete(config, "capture")
+	if spec.Kernel == nil {
+		delete(config, "capture")
+	}
 	return nil
 }
 
@@ -110,73 +122,6 @@ func captureTags(raw any, section string) (map[string]map[string]any, error) {
 	return tags, nil
 }
 
-func captureRule(raw any, inbounds, ruleSets map[string]map[string]any, graph *Graph) (map[string]any, string, error) {
-	entry, ok := raw.(map[string]any)
-	if !ok || entry == nil {
-		return nil, "", errors.New("capture entries must be objects")
-	}
-	for key := range entry {
-		switch key {
-		case "rule_set", "outbound", "inbound", "network", "port":
-		default:
-			return nil, "", errors.New("unknown capture field")
-		}
-	}
-	sets, ok := captureStringList(entry["rule_set"], false)
-	if !ok {
-		return nil, "", errors.New("capture rule_set must name one or more distinct rule sets")
-	}
-	for _, tag := range sets {
-		if ruleSets[tag] == nil {
-			return nil, "", errors.New("capture references an unknown rule set")
-		}
-	}
-	outbound, _ := entry["outbound"].(string)
-	if graph.Entries[outbound] == nil {
-		return nil, "", errors.New("capture requires a known outbound or endpoint")
-	}
-	inbound := "tun"
-	if value, present := entry["inbound"]; present {
-		inbound, _ = value.(string)
-	}
-	if inbounds[inbound]["type"] != "tun" {
-		return nil, "", errors.New("capture requires a known tun inbound")
-	}
-
-	match := map[string]any{"inbound": inbound}
-	if value, present := entry["network"]; present {
-		networks, ok := captureStringList(value, false)
-		if !ok {
-			return nil, "", errors.New("capture network must contain distinct tcp or udp values")
-		}
-		for _, network := range networks {
-			if network != "tcp" && network != "udp" {
-				return nil, "", errors.New("capture network must contain only tcp or udp")
-			}
-		}
-		match["network"] = value
-	}
-	if value, present := entry["port"]; present {
-		ports, ok := capturePorts(value)
-		if !ok {
-			return nil, "", errors.New("capture port must be a nonempty array of distinct integers from 1 to 65535")
-		}
-		match["port"] = ports
-	}
-	if len(match) > 1 {
-		// sing-box may OR destination ports in a default rule with ports in
-		// its rule set. Keep the port constraint in its own AND branch.
-		return map[string]any{
-			"type": "logical", "mode": "and", "action": "route", "outbound": outbound,
-			"rules": []any{match, map[string]any{"rule_set": entry["rule_set"]}},
-		}, inbound, nil
-	}
-	match["rule_set"] = entry["rule_set"]
-	match["action"] = "route"
-	match["outbound"] = outbound
-	return match, inbound, nil
-}
-
 func captureStringList(raw any, allowEmpty bool) ([]string, bool) {
 	if value, ok := raw.(string); ok {
 		return []string{value}, value != ""
@@ -198,78 +143,16 @@ func captureStringList(raw any, allowEmpty bool) ([]string, bool) {
 	return values, true
 }
 
-func capturePorts(raw any) ([]any, bool) {
-	items, ok := raw.([]any)
-	if !ok || len(items) == 0 {
-		return nil, false
-	}
-	ports := make([]any, 0, len(items))
-	seen := make(map[uint16]bool, len(items))
-	for _, item := range items {
-		var port int64
-		switch value := item.(type) {
-		case json.Number:
-			var err error
-			port, err = value.Int64()
-			if err != nil {
-				return nil, false
-			}
-		case int:
-			port = int64(value)
-		case float64:
-			if value < 1 || value > 65535 || value != float64(int64(value)) {
-				return nil, false
-			}
-			port = int64(value)
-		default:
-			return nil, false
-		}
-		if port < 1 || port > 65535 || seen[uint16(port)] {
-			return nil, false
-		}
-		seen[uint16(port)] = true
-		ports = append(ports, json.Number(strconv.FormatInt(port, 10)))
-	}
-	return ports, true
-}
-
 var errCaptureRouteRules = errors.New("capture requires valid route.rules")
 
-// captureCatchall validates the rule structure used to place the capture
-// block. Full sing-box syntax and option validation remains with the core.
-func captureCatchall(raw any, captured map[string]bool) (bool, error) {
+// captureTerminal reports whether the core stops at this rule's action. Only
+// the leading run of non-terminal rules (sniff, resolve, route-options, and a
+// bypass without outbound) may precede the capture block; any other rule might
+// route captured traffic differently from what the classifier steers.
+func captureTerminal(raw any) (bool, error) {
 	rule, ok := raw.(map[string]any)
 	if !ok || len(rule) == 0 {
 		return false, errCaptureRouteRules
-	}
-	kind, err := captureRuleString(rule, "type")
-	if err != nil {
-		return false, err
-	}
-	invert, ok := rule["invert"].(bool)
-	if _, present := rule["invert"]; present && !ok {
-		return false, errCaptureRouteRules
-	}
-	if kind == "logical" {
-		mode, _ := rule["mode"].(string)
-		rules, _ := rule["rules"].([]any)
-		if (mode != "and" && mode != "or") || len(rules) == 0 {
-			return false, errCaptureRouteRules
-		}
-		for _, nested := range rules {
-			if _, err := captureCatchall(nested, nil); err != nil {
-				return false, err
-			}
-		}
-	} else if kind != "" && kind != "default" {
-		return false, errCaptureRouteRules
-	}
-	var inbounds []string
-	if inbound, present := rule["inbound"]; present {
-		inbounds, ok = captureStringList(inbound, true)
-		if !ok {
-			return false, errCaptureRouteRules
-		}
 	}
 	action, err := captureRuleString(rule, "action")
 	if err != nil {
@@ -279,43 +162,20 @@ func captureCatchall(raw any, captured map[string]bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if captured == nil {
-		// Nested rules carry match conditions only.
-		if action != "" || outbound != "" {
-			return false, errCaptureRouteRules
-		}
-		return false, nil
-	}
-	terminal := false
 	switch action {
-	case "", "route", "bypass":
-		if action != "bypass" && outbound == "" {
+	case "", "route":
+		if outbound == "" {
 			return false, errCaptureRouteRules
 		}
-		terminal = outbound != ""
+		return true, nil
+	case "bypass":
+		return outbound != "", nil
 	case "reject", "hijack-dns":
-		terminal = true
+		return true, nil
 	case "route-options", "sniff", "resolve":
-	default:
-		return false, errCaptureRouteRules
-	}
-	if !terminal || kind == "logical" {
 		return false, nil
 	}
-	scoped, err := captureHasOtherMatches(rule, action)
-	if err != nil || scoped {
-		return false, err
-	}
-	if len(inbounds) == 0 {
-		// The core matches a rule without conditions before applying invert.
-		return true, nil
-	}
-	for inbound := range captured {
-		if slices.Contains(inbounds, inbound) != invert {
-			return true, nil
-		}
-	}
-	return false, nil
+	return false, errors.New("capture: unsupported route rule action; it cannot be placed relative to the capture block")
 }
 
 func captureRuleString(rule map[string]any, key string) (string, error) {
@@ -328,56 +188,4 @@ func captureRuleString(rule map[string]any, key string) (string, error) {
 		return "", errCaptureRouteRules
 	}
 	return value, nil
-}
-
-func captureHasOtherMatches(rule map[string]any, action string) (bool, error) {
-	raw, err := json.Marshal(rule)
-	if err != nil {
-		return false, errCaptureRouteRules
-	}
-	type defaultFields struct {
-		option.RawDefaultRule
-		Type   string `json:"type"`
-		Action string `json:"action"`
-	}
-	var fields defaultFields
-	var target any = &fields
-	switch action {
-	case "", "route", "bypass":
-		target = &struct {
-			*defaultFields
-			option.RouteActionOptions
-		}{defaultFields: &fields}
-	case "reject":
-		// Decode the fields directly without promoting RejectActionOptions's
-		// UnmarshalJSON method to the whole rule.
-		type rejectFields option.RejectActionOptions
-		target = &struct {
-			*defaultFields
-			rejectFields
-		}{defaultFields: &fields}
-	}
-	if err := singjson.UnmarshalContextDisallowUnknownFields(context.Background(), raw, target); err != nil {
-		return false, errCaptureRouteRules
-	}
-	matches := fields.RawDefaultRule
-	matches.Inbound = nil
-	matches.Invert = false
-	if matches.InterfaceAddress != nil && matches.InterfaceAddress.Size() == 0 {
-		matches.InterfaceAddress = nil
-	}
-	if matches.NetworkInterfaceAddress != nil && matches.NetworkInterfaceAddress.Size() == 0 {
-		matches.NetworkInterfaceAddress = nil
-	}
-	if len(matches.RuleSet) == 0 {
-		matches.RuleSetIPCIDRMatchSource = false
-		matches.Deprecated_RulesetIPCIDRMatchSource = false
-	}
-	// The core's match options omit empty lists and zero values when encoded.
-	// Route action options are separate and do not affect matching.
-	canonical, err := json.Marshal(matches)
-	if err != nil {
-		return false, errCaptureRouteRules
-	}
-	return string(canonical) != "{}", nil
 }

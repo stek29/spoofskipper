@@ -37,11 +37,11 @@ exec "{real_nft}" "$@"
 (base / "nft").chmod(0o700)
 site = """{schema_version:1,runtime:{egress:{mode:'system',dns_server:'192.0.2.53:53',bypass_mark:65536}},
  sing_box(subs):: {
- kernel_capture:{inbound:'tun',ingress_interfaces:['fixture'],output:true,mark:256,mask:3840,bypass_mark:65536,table:7013,priority:1300},
+ capture:{kernel:{ingress_interfaces:['fixture'],output:true,mark:256,mask:3840,bypass_mark:65536,table:7013,priority:1300},rules:[{rule_set:'members',outbound:'direct'}]},
  inbounds:[{type:'tun',tag:'tun',interface_name:'sstun',address:['172.31.0.1/30','fd42:177::1/126'],stack:'system',dns_mode:'disabled'},
  {type:'mixed',tag:'proxy',listen:'127.0.0.1',listen_port:17080}],
  outbounds:[{type:'direct',tag:'direct'}],
- route:{auto_detect_interface:false,rules:[{outbound:'direct',kernel_capture:true,rule_set:'members'}, {action:'reject'}],
+ route:{auto_detect_interface:false,rules:[{inbound:'proxy',rule_set:'members',outbound:'direct'},{action:'reject'}],
  rule_set:[{type:'local',tag:'members',path:'members.json',format:'source'}]}
  }}"""
 (base / "spoofskipper.jsonnet").write_text(site)
@@ -183,8 +183,8 @@ try:
     failure.touch()
     pending = json.loads(ctl("install-source", "-tag", "members", raw=members(a)).stdout)
     assert not pending["ready"] and matcher(a)
-    lines = [line for line in site.splitlines() if not line.lstrip().startswith("kernel_capture:{")]
-    disabled = "\n".join(lines).replace("kernel_capture:true,", "")
+    lines = [line for line in site.splitlines() if not line.lstrip().startswith("capture:{")]
+    disabled = "\n".join(lines)
     (base / "spoofskipper.jsonnet").write_text(disabled)
     ctl("reload")
     wait(lambda: not status() and json.loads(ctl("status").stdout)["running"], "disable pending capture")

@@ -18,7 +18,7 @@ func TestHotUpdateWithPortScopedCapture(t *testing.T) {
 		    {"type":"trojan","tag":"node","server":"192.0.2.1","server_port":443,"password":"fixture"}
 		  ],
 		  "route": {"rule_set":[{"type":"inline","tag":"sites","rules":[{"ip_cidr":["198.51.100.0/24"]}]}]},
-		  "capture": [{"rule_set":"sites","outbound":"fast","network":"tcp","port":[80,443]}]
+		  "capture": {"rules":[{"rule_set":"sites","outbound":"fast","match":[{"network":"tcp","port":[80,443]}]}]}
 		}`))
 		if err != nil {
 			t.Fatal(err)

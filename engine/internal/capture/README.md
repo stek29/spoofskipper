@@ -1,79 +1,127 @@
-# Native capture
+# Capture
 
-`check` validates the capture plan alongside the native core configuration.
-`render` emits the native view, including the captured contents of referenced
-local sets. On Linux, `serve` installs and reconciles the classifier and policy routes.
-Standalone `run` rejects enabled capture; it does not manage kernel state.
-
-In the shipped Jsonnet template, use these builder overrides:
+`capture` is one explicit list that the engine expands twice: into sing-box
+route rules and, with a `kernel` block, into the Linux nftables classifier
+that steers matching packets into the TUN. Both come from the same rules, so
+they cannot drift apart.
 
 ```jsonnet
-{
-  runtime+: {
-    egress: { mode: 'system', dns_server: '192.0.2.53:53', bypass_mark: 32 },
+capture: {
+  inbound: 'tun',                       // optional, default 'tun'
+  // Optional. Omit it for route rules only (traffic already entering the TUN).
+  kernel: {
+    ingress_interfaces: ['br-lan', 'wghome'],
+    output: false, mark: 1048576, mask: 1048576, bypass_mark: 0,
+    table: 182, priority: 911,
   },
-  overrides(subscriptions):: {
-    tun+: {
-      interface_name: 'ss-tun', stack: 'system', dns_mode: 'disabled',
-      auto_route: false, auto_redirect: false, strict_route: false,
+  rules: [
+    {
+      rule_set: 'route-subnets',        // tag or array of tags (union)
+      outbound: 'proxy_main',           // defaults to tun_outbound in the template
+      match: [                          // optional; omit to match every packet
+        { network: 'tcp', port: [80, 443] },
+        { network: 'udp', port: [443] },
+      ],
+      exclude_source: ['192.0.2.9/32'], // optional: these sources are not captured
+      // exclude_outbound: 'direct',    // where excluded sources go (default 'direct')
     },
-    auto_detect_interface: false,
-    kernel_capture: {
-      inbound: 'tun', ingress_interfaces: ['lan-test'], output: false,
-      mark: 16, mask: 16, bypass_mark: 32, table: 180, priority: 1200,
-    },
-    extra_rule_sets: [{ type: 'local', tag: 'web', path: 'web.json' }],
-    extra_route_rules: [{
-      kernel_capture: true, type: 'logical', mode: 'and', outbound: 'direct',
-      rules: [{ inbound: 'tun', network: 'tcp', port: 443 }, { rule_set: 'web' }],
-    }],
-  },
+    { rule_set: 'telegram-subnets', outbound: 'proxy_main', match: [{ network: 'tcp' }] },
+  ],
 }
 ```
 
-With a custom builder, place the host block in the object returned by
-`sing_box` and the annotation on a top-level native `route.rules` entry.
-The target TUN must have a stable interface name outside the ingress scope.
-An enabled output hook requires a single-bit `bypass_mark` disjoint from
-`mask`. The classifier plan describes ingress and optional output with
-the same ordered rules. Mark, mask, bypass mark, table and priority are
-unsigned JSON integers. The capture table is distinct from the native TUN table.
+In the shipped Jsonnet template put this in `overrides(subscriptions)` as
+`capture: { ... }` (a whole-object override) and declare the sets in
+`extra_rule_sets`. With a custom builder return the object as top-level
+`capture` of `sing_box`.
 
-An annotated terminal route admits matching raw IP packets. An earlier
-unannotated terminal route or bypass with an outbound exempts matching packets.
-A bypass without an outbound continues to the next rule.
-A positive inbound restriction for another inbound can exclude even a
-sniff or DNS rule from projection. Other preceding actions or predicates
-outside the supported subset fail validation with their rule index.
+## Rules
 
-Supported predicates include source and destination IP prefixes, packet
-network, destination ports and inclusive colon-separated port ranges.
-Each admitted alternative needs a destination prefix. Port conditions need
-an effective TCP or UDP constraint. Logical AND and OR preserve correlations.
-On native default routes, a set containing a single default rule merges
-its address and port groups with the route's corresponding groups by union.
-Use separate logical AND children to require both complete predicates.
-The planner supports the native positive private-address conditions on route
-rules. Domain, inversion and sniff-dependent matches in projected rules
-are rejected. Later ordinary core rules retain native semantics.
+- `rule_set`: one tag or an array of distinct tags (a union). A set must be an
+  inline declaration or a local native source JSON file. Every rule in it is a
+  default rule of `ip_cidr` (IPv4 and IPv6 mixed is fine) with an optional
+  `network` (`tcp`/`udp`, string or list), `port` and `port_range`, which
+  sing-box ANDs (`port` and `port_range` are alternatives of one another).
+  Domains, other fields, logical rules and inversion are rejected.
+- `match`: a non-empty array of alternatives, each a non-empty object with
+  `network` (`tcp` or `udp`), `port` (integer or array of integers from 1 to
+  65535) and `port_range` (array of `'first:last'` strings, either end
+  optional). Ports without a `network` mean tcp and udp. Without `match` every
+  transport and port matches, including ICMP.
+- An entry is captured when some `match` alternative and some rule of the set
+  both match (sing-box semantics). The classifier compiles each set rule
+  group (rules sharing one transport restriction, destinations unioned) times
+  each alternative to the intersection of their transports; disjoint pairs
+  drop out.
+- `exclude_source`: addresses or prefixes whose traffic to this rule's
+  destinations is not captured. They are routed to `exclude_outbound`
+  (`direct`) by sing-box and are never steered by the classifier. IPv4 and IPv6
+  are independent: an IPv4-only exclusion does not affect IPv6 packets.
+- `outbound` and `exclude_outbound` must name existing outbounds or endpoints.
 
-Referenced sets use one tag per declaration and can be inline or local native
-source JSON. Local paths resolve against the configuration directory.
-A generation records and rechecks the exact bytes, retaining them in its
-durable export for replay and inlining decoded rules in the native view.
-Unreferenced sets retain their original declarations. Local and inline set
-inputs have a 4 MiB per-set limit and an 8 MiB aggregate limit. Projection
-bounds nesting to 16 expression levels, rule nodes and plan alternatives to
-4096 each, and cumulative work for normalization and intersections.
+Nothing is subtracted from a set: whatever it lists, private and
+special-purpose ranges included, is captured in sing-box and in the
+classifier. Use `exclude_source` for exceptions. Exclusions apply to the set
+(with its own transport restrictions) regardless of `match`.
 
-`PreparedConfig.CapturePlan()` provides the read-only plan. Each alternative
-is a conjunction of source prefix, destination prefix, network and port
-dimensions. Empty dimensions match any value. Prefix and port slices are
-unions. The first matching rule supplies the capture decision, with an
-implicit miss at the end. `Plan.Summary()` exposes digest and counts.
+## Generated route rules
+
+All exclusion rules come first (rule order), then all capture rules (rule
+order), as one block ahead of every terminal route rule. Only leading rules
+with non-terminal actions (`sniff`, `resolve`, `route-options`, `bypass`
+without an outbound) may precede it; the first rule with any other action
+(route/outbound, `bypass` with outbound, `reject`, `hijack-dns`) and
+everything after it follow the block, so no earlier rule can route captured
+traffic differently from what the classifier steers. An unknown action in
+`route.rules` fails `check`. `route.final` stays the fallback. A capture rule
+is a logical AND of the inbound, the transport alternatives (an OR when there
+are several) and the rule set, so a set cannot contribute transports of its
+own to the match scope. The classifier uses the same order: exclusions return
+before any capture rule steers.
+
+## Removed forms
+
+These fail `check` with an error pointing at the new form, so a stale profile
+cannot silently change routing: the render-only `capture: [...]` list, the
+top-level `kernel_capture` host block, and `kernel_capture: true` annotations
+on native `route.rules`. A durable saved
+generation in the old format is not started: recovery logs
+`saved_capture_format_removed` and stays dormant until the migrated profile
+has rendered and started, so migrate the profile together with the upgrade.
+
+## Kernel block
+
+`ingress_interfaces` lists the interfaces whose forwarded traffic is
+classified. `output` also classifies host-originated packets and requires a
+single-bit `bypass_mark` disjoint from `mask`. `mark` must fit in `mask`;
+`bypass_mark` is optional otherwise. Mark, mask, bypass mark, table and
+priority are unsigned integers. The capture table must differ from the
+native TUN table. The target TUN needs a stable `interface_name` outside the
+ingress scope, `stack: 'system'`, `dns_mode: 'disabled'` and no automatic
+routing (`auto_route`, `auto_redirect` and `strict_route` off).
+
+`check` validates the plan and the set contents alongside the native core
+configuration. `render` emits the native view, including the captured contents
+of referenced local sets, and keeps the `capture` block for the classifier
+plan. On Linux, `serve` installs and reconciles the classifier and policy
+routes. Standalone `run` rejects a kernel block; it does not manage kernel
+state.
+
+Referenced sets use one tag per declaration. Local paths resolve against the
+configuration directory. A generation records and rechecks the exact bytes,
+retaining them in its durable export for replay and inlining decoded rules in
+the native view. Unreferenced sets keep their original declarations. Local and
+inline set inputs have a 4 MiB per-set limit and an 8 MiB aggregate limit, at
+most 4096 rules per set and 16 nesting levels in the source JSON.
+
+`PreparedConfig.CapturePlan()` provides the read-only plan: the host settings,
+the TUN interface and the ordered rules. A plan rule is one destination group
+of a capture rule: the destination prefixes, the excluded source prefixes, the
+set-side transport `Scope` (used by the exclusion) and the capture transport
+alternatives already intersected with it. `Plan.Summary()` exposes digest and counts.
 `Plan.Sources` holds the local tag, logical path and SHA-256 digest for
 generation management. `capture.Refresh` builds a new candidate using a
-caller-provided generation reader. It leaves the old snapshot intact.
+caller-provided generation reader and leaves the old snapshot intact.
 
 ## Linux runtime
 
@@ -93,9 +141,10 @@ win; installation does not replace the host's routing policy.
 
 The engine owns two `inet sscap_<table>_{a,b}` table slots. Prerouting and optional
 output hooks run at priority -99, after standard destination NAT. Other mark bits
-are preserved. Large sets fill an unreachable slot and are read back before one
-nft transaction switches hooks. The engine does not rewrite `inet fw4`, reload the
-firewall, or enable output capture implicitly.
+are preserved. Destination and port sets are declared once per table and shared
+by the rules that use them. Large sets fill an unreachable slot and are read
+back before one nft transaction switches hooks. The engine does not rewrite
+`inet fw4`, reload the firewall, or enable output capture implicitly.
 
 Audits run every 15 seconds; failed reconciles retry after 1 to 10 seconds.
 `spoofskipper ctl resync -socket /data/manager.sock` queues an immediate audit.
@@ -110,7 +159,7 @@ Only active capture-referenced local tags can be installed through the private
 control socket. For example:
 
 ```sh
-spoofskipper ctl install-source -socket /data/manager.sock -tag web < web.json
+spoofskipper ctl install-source -socket /data/manager.sock -tag route-subnets < route-subnets.json
 spoofskipper ctl status -socket /data/manager.sock
 ```
 

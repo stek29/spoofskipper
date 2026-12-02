@@ -256,3 +256,45 @@ func TestBootstrapSelectionsCommitAfterActivationMarker(t *testing.T) {
 		t.Fatalf("selection persistence failure must stop recovery: %v", err)
 	}
 }
+
+// A saved generation in the removed capture format must not fail recovery or
+// start: it stays dormant until a replacement has been activated.
+func TestSavedLegacyCaptureStaysDormant(t *testing.T) {
+	ctx := engine.RuntimeContext(t.Context(), true)
+	legacy := []byte(`{"kernel_capture":{"inbound":"tun"},"route":{"rules":[{"kernel_capture":true,"outbound":"direct"}]},"outbounds":[{"type":"direct","tag":"direct"}]}`)
+	if _, err := (coreFactory{ctx: ctx}).PrepareSaved(legacy); !errors.Is(err, errSavedCapture) {
+		t.Fatalf("legacy capture accepted: %v", err)
+	}
+	factory := &fakeFactory{}
+	var events []string
+	l := &Lifecycle{Dir: t.TempDir(), Factory: legacyCaptureFactory{factory}, Log: func(event string, _ map[string]any) { events = append(events, event) }}
+	for _, name := range []string{"sing.json", "sing.prev.json"} {
+		if err := state.Write(l.path(name), legacy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := state.Write(l.path("activating"), []byte("yes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Recover(ctx); err != nil {
+		t.Fatalf("recovery failed on a legacy generation: %v", err)
+	}
+	if len(factory.starts) != 0 || l.Core != nil || !bytes.Equal(l.current, legacy) || len(events) == 0 || events[len(events)-1] != "saved_capture_format_removed" {
+		t.Fatalf("legacy generation was started or the event is missing: %v", events)
+	}
+	if _, err := os.Stat(l.path("activating")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovery marker was kept")
+	}
+	if err := applyLifecycleFixture(ctx, l, "new", nil); err != nil || len(factory.starts) != 1 {
+		t.Fatalf("replacement did not activate: %v", err)
+	}
+}
+
+type legacyCaptureFactory struct{ *fakeFactory }
+
+func (legacyCaptureFactory) PrepareSaved(raw []byte) (*engine.PreparedConfig, error) {
+	if bytes.Contains(raw, []byte("kernel_capture")) {
+		return nil, errSavedCapture
+	}
+	return (&fakeFactory{}).PrepareSaved(raw)
+}
