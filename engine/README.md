@@ -353,7 +353,6 @@ live local-source updates, and reports core/kernel convergence in `status.captur
 Standalone `run` does not install capture. See the backend documentation for
 required privileges, egress configuration, update semantics, and offload limits.
 
-
 ## Build and test
 
 ```sh

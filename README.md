@@ -27,7 +27,7 @@ core part - manages dns routing:
 - to be zapret'ed -- forwards to `unbound` running in `zapret` container in dns64 only mode
 - others -- forwarded to upstream resolver, returned as-is
 
-and runs tunnels themselves. it's expected that its `fakeip` range will be routed into the container somehow,
+and runs tunnels themselves. it's expected that its `fakeip` range will be routed to the engine host,
 so it can provide automatic tunneling of that address range
 
 ## how to run
