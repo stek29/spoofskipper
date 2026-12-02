@@ -353,7 +353,7 @@ rules precede it, so the template's `hijack-dns`, `ip_is_private` and fallback
 rules and your `extra_route_rules` all follow it and cannot override a capture.
 Use `exclude_source` for exceptions. `route.final` remains the fallback. A
 saved generation in the pre-`capture: {kernel, rules}` format stays dormant
-until the migrated profile renders (see `docs-capture-migration.md`).
+until the migrated profile renders.
 
 Without a `kernel` block the Go engine only expands `capture` to sing-box route
 rules; host firewall and policy routing determine which traffic reaches the TUN.

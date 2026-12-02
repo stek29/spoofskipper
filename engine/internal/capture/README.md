@@ -84,7 +84,7 @@ before any capture rule steers.
 These fail `check` with an error pointing at the new form, so a stale profile
 cannot silently change routing: the render-only `capture: [...]` list, the
 top-level `kernel_capture` host block, and `kernel_capture: true` annotations
-on native `route.rules`. See `docs-capture-migration.md` for the translation. A durable saved
+on native `route.rules`. A durable saved
 generation in the old format is not started: recovery logs
 `saved_capture_format_removed` and stays dormant until the migrated profile
 has rendered and started, so migrate the profile together with the upgrade.

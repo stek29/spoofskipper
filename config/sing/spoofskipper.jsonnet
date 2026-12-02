@@ -162,7 +162,7 @@ local default_config = {
     local config = default_config + (
       if std.objectHasAll(private, 'overrides') then private.overrides(subscriptions) else {}
     );
-    local legacy = 'capture: {kernel, rules} replaces the `capture` list and `kernel_capture`; see docs-capture-migration.md';
+    local legacy = 'capture: {kernel, rules} replaces the `capture` list and `kernel_capture`; see engine/internal/capture/README.md';
     local capture_rules = assert std.isObject(config.capture) : legacy;
                           assert !std.objectHas(config, 'kernel_capture') : legacy;
                           assert std.isArray(std.get(config.capture, 'rules', [])) : 'capture.rules must be an array'; [

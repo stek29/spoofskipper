@@ -55,7 +55,7 @@ type Spec struct {
 	Rules   []RuleSpec
 }
 
-var errLegacy = errors.New("capture: the `capture: [...]` list, the top-level `kernel_capture` block and `kernel_capture: true` route-rule annotations were replaced by `capture: {kernel, rules}`; see docs-capture-migration.md")
+var errLegacy = errors.New("capture: the `capture: [...]` list, the top-level `kernel_capture` block and `kernel_capture: true` route-rule annotations were replaced by `capture: {kernel, rules}`; see engine/internal/capture/README.md")
 
 // RejectLegacy fails on configuration written for the removed capture forms,
 // so a stale profile cannot silently change routing.
