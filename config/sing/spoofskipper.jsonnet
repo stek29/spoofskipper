@@ -123,6 +123,12 @@ local default_config = {
   ipv4_only_geosites: [],
   ipv4_only_rule_sets: [],
 
+  // IPv6-only names get no A, HTTPS, or SVCB answers and bypass FakeIP.
+  ipv6_only_geosites: [],
+  ipv6_only_rule_sets: [],
+  // DNS server tag for all remaining queries matching the IPv6-only lists.
+  ipv6_only_dns_server: 'default',
+
   // extra rule sets
   extra_rule_sets: [
     // example for local rule_set
@@ -185,6 +191,7 @@ local default_config = {
       }
       for geosite_name in std.uniq(std.sort(
         config.proxy_geosites + config.zapret_geosites + config.ipv4_only_geosites
+        + config.ipv6_only_geosites
       ))
     ];
 
@@ -195,6 +202,9 @@ local default_config = {
     local hijack_rule_sets = std.sort(proxy_rule_sets + zapret_rule_sets);
     local ipv4_only_rule_sets = std.uniq(std.sort(
       config.ipv4_only_rule_sets + geosite_tags(config.ipv4_only_geosites)
+    ));
+    local ipv6_only_rule_sets = std.uniq(std.sort(
+      config.ipv6_only_rule_sets + geosite_tags(config.ipv6_only_geosites)
     ));
 
     {
@@ -225,6 +235,17 @@ local default_config = {
             rcode: 'NOERROR',
             query_type: ['AAAA', 'HTTPS', 'SVCB'],
             rule_set: ipv4_only_rule_sets,
+          },
+          {
+            action: 'predefined',
+            rcode: 'NOERROR',
+            query_type: ['A', 'HTTPS', 'SVCB'],
+            rule_set: ipv6_only_rule_sets,
+          },
+          {
+            // Resolve real records before overlapping Zapret or FakeIP lists.
+            server: config.ipv6_only_dns_server,
+            rule_set: ipv6_only_rule_sets,
           },
           {
             server: 'zapret',

@@ -129,6 +129,36 @@ Create `config/sing/local-ipv4-only.json` with your domain rules:
 A match from either list applies the same DNS policy. The local JSON file and
 `local-spoofskipper.jsonnet` are ignored by Git.
 
+#### IPv6-only DNS answers through a proxy
+
+Set `ipv6_only_geosites` and/or `ipv6_only_rule_sets` to return empty `NOERROR`
+answers for `A`, `HTTPS`, and `SVCB` queries. Other records, including real
+`AAAA` answers, use `ipv6_only_dns_server` (the `default` resolver unless
+overridden). These rules run before Zapret and FakeIP, including when names
+also match those lists.
+
+For example, inside `overrides`:
+
+```jsonnet
+ipv6_only_geosites: ['google-deepmind'],
+ipv6_only_rule_sets: ['local-deepmind'],
+ipv6_only_dns_server: 'dns-proxy-main',
+extra_dns_servers+: [{
+  tag: 'dns-proxy-main',
+  type: 'https',
+  server: '1.1.1.1',
+  detour: 'proxy_main',
+}],
+```
+
+Define the `local-deepmind` rule-set in `extra_rule_sets` as with other local
+lists. Remove these groups from `proxy_geosites`/`proxy_rule_sets` and remove
+their dedicated proxy route and selector if no longer used. DNS requests use
+the selected resolver's detour; connections to returned IPv6 addresses use
+the host's ordinary routing. Clients need working IPv6, and destinations
+without an AAAA answer have no IPv4 fallback. Existing DNS caches and
+connections may need refreshing when changing this policy.
+
 ### WARP WireGuard endpoint
 
 `warpgen` registers a WARP device through the `wgcf` library and writes a
