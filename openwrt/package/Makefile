@@ -22,6 +22,9 @@ define Package/spoofskipper
   # Resolve these runtime dependencies on the router. The SDK packages two
   # prebuilt static executables and does not need to rebuild the kernel feed.
   EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),kmod-nft-core (>=0)
+  # Both engine variants own the same paths. A shared versioned provide is how
+  # OpenWrt makes variants mutually exclusive; the APK backend ignores CONFLICTS.
+  PROVIDES:=spoofskipper-engine
 endef
 
 define Package/spoofskipper/description
@@ -31,9 +34,6 @@ endef
 define Package/spoofskipper-nowarp
   $(call Package/spoofskipper)
   TITLE:=Spoofskipper outbound manager without WARP
-  # Both variants own the same paths; install exactly one. The APK backend
-  # ignores CONFLICTS, so declare the conflict as an apk "!name" dependency.
-  EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),kmod-nft-core (>=0),!spoofskipper
 endef
 
 define Package/spoofskipper-nowarp/description
