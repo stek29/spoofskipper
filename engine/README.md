@@ -65,6 +65,14 @@ and their results appear in status and logs.
   scope, default all, so candidates are probed again. Selections and live
   connections stay; the current choice holds until new probes complete.
   Unknown names are rejected.
+- `spoofskipper ctl memstats` prints the Go runtime's memory figures (heap in
+  use, heap returned to the OS, total from the OS, goroutines) as JSON.
+- `spoofskipper ctl profile heap|allocs|goroutine [-o FILE]` saves a pprof
+  profile for `go tool pprof`; it writes stdout unless that is a terminal.
+  The heap profile collects garbage first. Profiles record code locations and
+  sizes, not memory contents, and are served only on the Unix socket, never
+  on the dashboard. To find growth, compare two heap profiles taken some
+  hours apart: `go tool pprof -base heap-1.pb.gz heap-2.pb.gz`.
 - `spoofskipper ctl status` prints JSON status. Setting `dashboard_listen`
   in the `runtime` section enables the optional read-only HTTP dashboard.
   The page uses embedded Go HTML templates and a local stylesheet, with

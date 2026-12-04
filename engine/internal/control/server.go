@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -168,7 +169,13 @@ func newHTTPServer(address string, handler http.HandlerFunc) *http.Server {
 func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.HasPrefix(r.URL.Path, profilePrefix) {
+		s.serveProfile(w, r)
+		return
+	}
 	switch r.URL.Path {
+	case "/memstats":
+		s.serveMemStats(w, r)
 	case "/status":
 		if allowRequest(w, r, http.MethodGet) {
 			s.serveStatus(w)
