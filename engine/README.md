@@ -66,7 +66,8 @@ and their results appear in status and logs.
   connections stay; the current choice holds until new probes complete.
   Unknown names are rejected.
 - `spoofskipper ctl memstats` prints the Go runtime's memory figures (heap in
-  use, heap returned to the OS, total from the OS, goroutines) as JSON.
+  use, heap returned to the OS, total from the OS, bytes allocated since start,
+  goroutines) as JSON.
 - `spoofskipper ctl profile heap|allocs|goroutine [-o FILE]` saves a pprof
   profile for `go tool pprof`; it writes stdout unless that is a terminal.
   The heap profile collects garbage first. Profiles record code locations and

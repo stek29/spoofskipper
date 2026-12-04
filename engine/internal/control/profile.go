@@ -34,6 +34,7 @@ type MemStats struct {
 	HeapIdle     uint64 `json:"heap_idle"`
 	HeapReleased uint64 `json:"heap_released"`
 	HeapObjects  uint64 `json:"heap_objects"`
+	TotalAlloc   uint64 `json:"total_alloc"`
 	StackInuse   uint64 `json:"stack_inuse"`
 	Sys          uint64 `json:"sys"`
 	NextGC       uint64 `json:"next_gc"`
@@ -46,7 +47,7 @@ func readMemStats() MemStats {
 	runtime.ReadMemStats(&m)
 	return MemStats{
 		HeapAlloc: m.HeapAlloc, HeapInuse: m.HeapInuse, HeapIdle: m.HeapIdle,
-		HeapReleased: m.HeapReleased, HeapObjects: m.HeapObjects, StackInuse: m.StackInuse,
+		HeapReleased: m.HeapReleased, HeapObjects: m.HeapObjects, TotalAlloc: m.TotalAlloc, StackInuse: m.StackInuse,
 		Sys: m.Sys, NextGC: m.NextGC, NumGC: m.NumGC, Goroutines: runtime.NumGoroutine(),
 	}
 }
