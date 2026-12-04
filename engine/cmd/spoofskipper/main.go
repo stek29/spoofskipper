@@ -26,7 +26,8 @@ const usage = `usage: spoofskipper <command> [flags]
 
 commands:
   serve    manage sing-box, subscriptions, probes and selector policy
-  ctl      reload | refresh | resync | rebench | install-source | status over the local control socket
+  ctl      reload | refresh | resync | rebench | install-source | status | memstats | profile
+           over the local control socket
   render   print the rendered sing-box configuration (contains secrets)
   check    render and build the configuration without starting it
   run      render and run sing-box until SIGINT/SIGTERM (unmanaged)

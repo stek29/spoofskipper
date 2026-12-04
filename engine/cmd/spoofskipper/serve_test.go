@@ -58,3 +58,11 @@ func TestServeShutdownDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCtlProfileArguments(t *testing.T) {
+	for _, args := range [][]string{{"profile"}, {"profile", "cpu"}, {"profile", "heap", "extra"}, {"memstats", "-o", "x"}} {
+		if err := cmdCtl(args); err == nil {
+			t.Fatalf("ctl %v accepted", args)
+		}
+	}
+}

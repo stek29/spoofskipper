@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -95,34 +96,56 @@ func runService(ctx context.Context, run func(context.Context) error, shutdownTi
 
 func cmdCtl(args []string) error {
 	if len(args) == 0 {
-		return errors.New("ctl requires reload, refresh, rebench or status")
+		return errors.New("ctl requires reload, refresh, rebench, status, memstats or profile")
 	}
-	command := args[0]
-	if command != "reload" && command != "refresh" && command != "status" && command != "rebench" {
+	command, rest := args[0], args[1:]
+	switch command {
+	case "reload", "refresh", "status", "rebench", "memstats":
+	case "profile":
+		if len(rest) == 0 {
+			return fmt.Errorf("ctl profile requires one of %v", control.Profiles)
+		}
+		if !slices.Contains(control.Profiles, rest[0]) {
+			return fmt.Errorf("unknown profile %q (want one of %v)", rest[0], control.Profiles)
+		}
+	default:
 		return errors.New("unknown control command")
+	}
+	profile := ""
+	if command == "profile" {
+		profile, rest = rest[0], rest[1:]
 	}
 	f := flag.NewFlagSet("ctl", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	dir := f.String("state-dir", "/data", "manager state directory")
 	socket := f.String("socket", "", "control socket")
-	var provider, selector string
+	var provider, selector, output string
 	if command == "rebench" {
 		f.StringVar(&provider, "provider", "", "limit to one provider (default all)")
 		f.StringVar(&selector, "selector", "", "limit to one selector's candidates (default all)")
 	}
-	if err := f.Parse(args[1:]); err != nil || f.NArg() != 0 {
+	if command == "profile" {
+		f.StringVar(&output, "o", "", "write the profile to this file (default stdout unless it is a terminal)")
+	}
+	if err := f.Parse(rest); err != nil || f.NArg() != 0 {
 		return errors.New("invalid ctl flags")
 	}
 	if *socket == "" {
 		*socket = filepath.Join(*dir, "manager.sock")
 	}
+	if command == "profile" {
+		return ctlProfile(*socket, profile, output, os.Stdout)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var response json.RawMessage
 	var err error
-	if command == "rebench" {
+	switch command {
+	case "rebench":
 		response, err = control.Rebench(ctx, *socket, provider, selector)
-	} else {
+	case "memstats":
+		response, err = control.ReadMemStats(ctx, *socket)
+	default:
 		response, err = control.Send(ctx, *socket, command)
 	}
 	if err != nil {
@@ -130,4 +153,22 @@ func cmdCtl(args []string) error {
 	}
 	fmt.Println(string(response))
 	return nil
+}
+
+// ctlProfile saves a gzipped pprof protobuf for `go tool pprof`.
+func ctlProfile(socket, name, output string, stdout *os.File) error {
+	if output == "" {
+		if info, err := stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			return errors.New("refusing to write a binary profile to a terminal; pass -o FILE or redirect stdout")
+		}
+	}
+	data, err := control.Profile(context.Background(), socket, name)
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		_, err = stdout.Write(data)
+		return err
+	}
+	return os.WriteFile(output, data, 0o600)
 }

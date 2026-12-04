@@ -173,6 +173,16 @@ Detailed state is available through:
 spoofskipper ctl status -socket /var/run/spoofskipper/manager.sock
 ```
 
+To investigate memory growth, record the runtime figures and save a heap
+profile now and again some hours later (`/tmp` is RAM, so copy profiles off
+the router), then compare them with `go tool pprof -base`:
+
+```sh
+spoofskipper ctl memstats -socket /var/run/spoofskipper/manager.sock
+spoofskipper ctl profile heap -socket /var/run/spoofskipper/manager.sock \
+  -o /tmp/heap-$(date +%s).pb.gz
+```
+
 An APK upgrade preserves a stopped service's state and boot setting. A running
 service is re-registered with procd and restarts when its executable changes.
 
