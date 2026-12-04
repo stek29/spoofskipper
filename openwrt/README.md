@@ -92,7 +92,21 @@ commits and checksums in `openwrt/stage-clash-ui.py`.
 The APK uses `make -C engine build-openwrt`. This profile omits the native
 sing-box `services[].type: "api"` daemon management service (the binary is about
 4.6 MB smaller). Clash API/UI, DNS, proxy protocols, gRPC transport, Jsonnet and
-userspace WireGuard remain available. Use the full `build` target for profiles
+userspace WireGuard remain available.
+
+`spoofskipper-nowarp` is the same package built with
+`make -C engine build-openwrt-nowarp`, which also drops the WireGuard endpoint
+and the gVisor stack (the binary is about 4.4 MB smaller). Profiles with
+`wireguard` endpoints, such as userspace WARP, or `gvisor`/`mixed` TUN stacks
+fail the configuration check; the `system` TUN stack and all other protocols
+remain. Both packages install the same files and conflict with each other.
+Switch in one transaction so the service is replaced rather than removed:
+
+```sh
+apk add spoofskipper-nowarp '!spoofskipper'
+```
+
+Switch back with `apk add spoofskipper '!spoofskipper-nowarp'`. Use the full `build` target for profiles
 requiring that separate API service. The cleanup executable links only the
 shared kernel-state recovery code, not the manager's configuration and capture
 compilers.

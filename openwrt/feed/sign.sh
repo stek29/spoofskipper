@@ -16,7 +16,7 @@ cp "$public" "$work/keys/spoofskipper.pem"
 openssl pkey -in "$private" -pubout -out "$work/derived.pem"
 cmp "$work/derived.pem" "$public"
 
-for name in spoofskipper spoofskipper-ui; do
+for name in spoofskipper spoofskipper-nowarp spoofskipper-ui; do
     file="$name-$version-r1.apk"
     arch=aarch64_cortex-a53
     [[ $name != spoofskipper-ui ]] || arch=noarch

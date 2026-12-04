@@ -410,6 +410,8 @@ and volatile measurements. An optional `spoofskipper-ui` package supplies pinned
 Clash dashboard assets for local serving without a startup download.
 Installation does not configure router firewall or DNS policy.
 `make build-openwrt` omits only the separate native daemon API service, retaining
-Clash API/UI, DNS, all proxy protocols and userspace WARP. `make build` retains
+Clash API/UI, DNS, all proxy protocols and userspace WARP. `make build-openwrt-nowarp`
+also drops the WireGuard endpoint and gVisor for the `spoofskipper-nowarp`
+package. `make build` retains
 the full service registry. See the package documentation for persistent FakeIP
 routing and the router-specific build profile.
