@@ -31,8 +31,9 @@ endef
 define Package/spoofskipper-nowarp
   $(call Package/spoofskipper)
   TITLE:=Spoofskipper outbound manager without WARP
-  # Both variants own the same paths; install exactly one.
-  CONFLICTS:=spoofskipper
+  # Both variants own the same paths; install exactly one. The APK backend
+  # ignores CONFLICTS, so declare the conflict as an apk "!name" dependency.
+  EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),kmod-nft-core (>=0),!spoofskipper
 endef
 
 define Package/spoofskipper-nowarp/description
