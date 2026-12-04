@@ -146,9 +146,11 @@ Managed TUN inbounds use the `system` stack. The removed `gso` option is
 stripped because sing-box 1.14 rejects it.
 
 Subscription refresh and uplink checks use the core's dedicated
-`__spoofskipper_uplink` direct outbound. During Linux bootstrap, before the
-core is available, the fetcher binds to the main table's default
-interface. The downstream router still chooses the WAN. Configured
+`__spoofskipper_uplink` direct outbound. Without `runtime.egress`, during Linux
+bootstrap the fetcher binds to the main table's default interface before the
+core is available. The downstream router still chooses the WAN. With
+`runtime.egress`, bootstrap follows the configured
+[provider DNS and egress policy](#provider-dns-and-egress). Configured
 provider headers are preserved on same-origin redirects. Redirects to
 other origins are rejected, and fetches ignore proxy environment variables.
 
