@@ -13,9 +13,11 @@ release and package architecture before installing. The signed index is hosted
 on GitHub Pages; it points directly to immutable APK assets in versioned GitHub
 Releases. APK files are not duplicated on Pages. PR builds are validation
 artifacts; only tested master releases are signed and published.
-Automatic publication requires a `VERSION_ENGINE` bump. Other changes still
-build and validate packages; an explicit master workflow dispatch can publish a
-new version or retry a release under the same immutable-version checks.
+Master builds publish when the selected package version is newer than every
+published package release, including on a later push after a version bump.
+Bump `VERSION_ENGINE` for new package contents; existing versions are immutable.
+Other changes still build and validate packages. An explicit master workflow
+dispatch can retry publication under the same revision and version checks.
 
 Install the public signing key after checking its fingerprint, then add the
 repository. Installation does not supply a routing profile. If a valid profile
