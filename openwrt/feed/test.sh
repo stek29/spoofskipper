@@ -7,7 +7,7 @@ repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 server=
 trap 'if [[ -n $server ]]; then kill "$server" 2>/dev/null || :; fi; rm -rf -- "$tmp"' EXIT
-mkdir "$tmp/keys" "$tmp/empty-keys" "$tmp/root" "$tmp/download" "$tmp/extracted" "$tmp/ui"
+mkdir "$tmp/keys" "$tmp/empty-keys" "$tmp/root" "$tmp/download" "$tmp/extracted" "$tmp/nowarp" "$tmp/ui"
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/private.pem" 2>/dev/null
 openssl pkey -in "$tmp/private.pem" -pubout -out "$tmp/keys/spoofskipper.pem"
 mkdir "$tmp/http"
@@ -38,13 +38,21 @@ if "$apk" fetch "${client[@]}" --keys-dir "$tmp/empty-keys" -o "$tmp/download" s
     exit 1
 fi
 "$apk" fetch "${client[@]}" --keys-dir "$tmp/keys" -o "$tmp/download" \
-    spoofskipper spoofskipper-ui
+    spoofskipper spoofskipper-nowarp spoofskipper-ui
 for file in "$release/"*.apk; do cmp "$file" "$tmp/download/${file##*/}"; done
 engine="$tmp/download/spoofskipper-$version-r1.apk"
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/extracted" "$engine"
 cmp "$binaries/spoofskipper" "$tmp/extracted/usr/bin/spoofskipper"
 cmp "$binaries/spoofskipper-capture-cleanup" "$tmp/extracted/usr/libexec/spoofskipper-capture-cleanup"
 cmp "$repo/openwrt/package/files/spoofskipper.keep" "$tmp/extracted/lib/upgrade/keep.d/spoofskipper"
+nowarp="$tmp/download/spoofskipper-nowarp-$version-r1.apk"
+"$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/nowarp" "$nowarp"
+cmp "$binaries/nowarp/spoofskipper" "$tmp/nowarp/usr/bin/spoofskipper"
+cmp "$binaries/spoofskipper-capture-cleanup" "$tmp/nowarp/usr/libexec/spoofskipper-capture-cleanup"
+# Same file set as the full package apart from apk's per-package file list;
+# only the engine binary differs.
+files() { (cd "$1" && find . -not -path './lib/apk/packages/*' | sort); }
+diff <(files "$tmp/extracted") <(files "$tmp/nowarp")
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/ui" \
     "$tmp/download/spoofskipper-ui-$version-r1.apk"
 test -s "$tmp/ui/usr/share/spoofskipper/clash-ui/index.html"

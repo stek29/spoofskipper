@@ -6,15 +6,19 @@
 # "system": true.
 
 TAGS ?= with_quic,with_utls,with_wireguard,with_gvisor,with_clash_api,badlinkname,tfogo_checklinkname0
+# The no-WARP profile also drops the WireGuard endpoint and the gVisor stack
+# (userspace WARP, gvisor/mixed TUN stacks). Profiles using them are rejected.
+NOWARP_TAGS ?= with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
 LDFLAGS ?= -s -w -buildid= -checklinkname=0
 GOFLAGS_BUILD = -trimpath -tags "$(TAGS)$(PROFILE_TAGS)" -ldflags "$(LDFLAGS)"
 OUT ?= bin
 
-.PHONY: build build-openwrt test vet cross clean
+.PHONY: build build-openwrt build-openwrt-nowarp test vet cross clean
 
-# The OpenWrt APK omits the native services[type=api] daemon.
-build-openwrt: PROFILE_TAGS = ,without_api_service
-build build-openwrt:
+# The OpenWrt APKs omit the native services[type=api] daemon.
+build-openwrt build-openwrt-nowarp: PROFILE_TAGS = ,without_api_service
+build-openwrt-nowarp: TAGS = $(NOWARP_TAGS)
+build build-openwrt build-openwrt-nowarp:
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o $(OUT)/spoofskipper ./cmd/spoofskipper
 
 test:

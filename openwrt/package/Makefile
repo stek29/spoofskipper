@@ -22,10 +22,24 @@ define Package/spoofskipper
   # Resolve these runtime dependencies on the router. The SDK packages two
   # prebuilt static executables and does not need to rebuild the kernel feed.
   EXTRA_DEPENDS:=ca-bundle (>=0),kmod-tun (>=0),kmod-nft-core (>=0)
+  # Both engine variants own the same paths. A shared versioned provide is how
+  # OpenWrt makes variants mutually exclusive; the APK backend ignores CONFLICTS.
+  PROVIDES:=spoofskipper-engine
 endef
 
 define Package/spoofskipper/description
   Manages outbound subscriptions, probes and selectors with an embedded sing-box.
+endef
+
+define Package/spoofskipper-nowarp
+  $(call Package/spoofskipper)
+  TITLE:=Spoofskipper outbound manager without WARP
+endef
+
+define Package/spoofskipper-nowarp/description
+  Spoofskipper built without the WireGuard (WARP) endpoint and the gVisor
+  stack. Profiles with wireguard endpoints or gvisor/mixed TUN stacks are
+  rejected.
 endef
 
 define Package/spoofskipper-ui
@@ -53,17 +67,26 @@ endef
 define Build/Compile
 endef
 
-define Package/spoofskipper/install
+# $(1): destination root, $(2): directory holding the engine binary.
+define Spoofskipper/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/etc/init.d $(1)/lib/upgrade/keep.d
 	$(INSTALL_DIR) $(1)/usr/libexec $(1)/usr/share/licenses/spoofskipper
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface $(1)/usr/share/spoofskipper
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/spoofskipper $(1)/usr/bin/spoofskipper
+	$(INSTALL_BIN) $(2)/spoofskipper $(1)/usr/bin/spoofskipper
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/spoofskipper-capture-cleanup $(1)/usr/libexec/spoofskipper-capture-cleanup
 	$(INSTALL_BIN) ./files/spoofskipper.init $(1)/etc/init.d/spoofskipper
 	$(INSTALL_DATA) ./files/spoofskipper.hotplug $(1)/etc/hotplug.d/iface/90-spoofskipper
 	$(INSTALL_DATA) ./files/fw4-resync $(1)/usr/share/spoofskipper/fw4-resync
 	$(INSTALL_DATA) ./files/spoofskipper.keep $(1)/lib/upgrade/keep.d/spoofskipper
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE $(1)/usr/share/licenses/spoofskipper/LICENSE
+endef
+
+define Package/spoofskipper/install
+	$(call Spoofskipper/install,$(1),$(PKG_BUILD_DIR))
+endef
+
+define Package/spoofskipper-nowarp/install
+	$(call Spoofskipper/install,$(1),$(PKG_BUILD_DIR)/nowarp)
 endef
 
 define Package/spoofskipper-ui/install
@@ -74,4 +97,5 @@ define Package/spoofskipper-ui/install
 endef
 
 $(eval $(call BuildPackage,spoofskipper))
+$(eval $(call BuildPackage,spoofskipper-nowarp))
 $(eval $(call BuildPackage,spoofskipper-ui))

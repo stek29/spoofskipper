@@ -75,7 +75,7 @@ jobs:
       - name: Fetch the pinned OpenWrt SDK
         if: steps.changes.outputs.run == 'true'
         run: bash openwrt/feed/fetch-sdk.sh
-      - name: Build and verify both APKs
+      - name: Build and verify the APKs
         if: steps.changes.outputs.run == 'true'
         id: package
         env:
@@ -94,6 +94,11 @@ jobs:
           [[ "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
           make -C engine build-openwrt OUT="$binary_dir"
+          make -C engine build-openwrt-nowarp OUT="$binary_dir/nowarp"
+          if go version -m "$binary_dir/nowarp/spoofskipper" | grep -E 'with_wireguard|with_gvisor|sagernet/gvisor|wireguard-go'; then
+            echo 'The no-WARP engine must not link WireGuard or gVisor' >&2
+            exit 1
+          fi
           CGO_ENABLED=0 go -C engine build -trimpath -ldflags '-s -w -buildid= -checklinkname=0' \
             -o "$binary_dir/spoofskipper-capture-cleanup" ./cmd/spoofskipper-capture-cleanup
           bash openwrt/build.sh "$OPENWRT_SDK_DIR" "$PACKAGE_VERSION" \
@@ -104,13 +109,19 @@ jobs:
           grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/package-metadata.txt"
           "$apk_tool" adbdump "$output_dir/spoofskipper-ui-$PACKAGE_VERSION-r1.apk" > "$output_dir/ui-package-metadata.txt"
           grep -Eq '^ *arch: noarch$' "$output_dir/ui-package-metadata.txt"
-          for dependency in ca-bundle kmod-nft-core kmod-tun; do
-            grep -qE "^ *- $dependency(>|=|$)" "$output_dir/package-metadata.txt"
+          "$apk_tool" adbdump "$output_dir/spoofskipper-nowarp-$PACKAGE_VERSION-r1.apk" > "$output_dir/nowarp-package-metadata.txt"
+          grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/nowarp-package-metadata.txt"
+          for metadata in package-metadata.txt nowarp-package-metadata.txt; do
+            # Both variants own the same paths; a shared versioned provide keeps them exclusive.
+            grep -qE "^ *- spoofskipper-engine=$PACKAGE_VERSION-r1$" "$output_dir/$metadata"
+            for dependency in ca-bundle kmod-nft-core kmod-tun; do
+              grep -qE "^ *- $dependency(>|=|$)" "$output_dir/$metadata"
+            done
+            if grep -qE '^ *- (ip|ip-full|ip-tiny|nftables-json|nftables-nojson)(>|=|$)' "$output_dir/$metadata"; then
+              echo 'Capture uses netlink; the APK must not depend on ip or nft userland' >&2
+              exit 1
+            fi
           done
-          if grep -qE '^ *- (ip|ip-full|ip-tiny|nftables-json|nftables-nojson)(>|=|$)' "$output_dir/package-metadata.txt"; then
-            echo 'Capture uses netlink; the APK must not depend on ip or nft userland' >&2
-            exit 1
-          fi
           (
             cd "$output_dir"
             sha256sum ./*.apk > SHA256SUMS
@@ -121,6 +132,7 @@ jobs:
             printf 'sdk_url=%s\n' "$OPENWRT_SDK_URL"
             printf 'sdk_sha256=%s\n' "$OPENWRT_SDK_SHA256"
             go version -m "$binary_dir/spoofskipper"
+            go version -m "$binary_dir/nowarp/spoofskipper"
           } > "$output_dir/build-info.txt"
           bash openwrt/feed/test.sh "$apk_tool" "$PACKAGE_VERSION" "$output_dir" "$binary_dir"
       - name: Determine whether this version needs publication

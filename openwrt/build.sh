@@ -5,6 +5,7 @@ set -euo pipefail
 
 if [[ $# != 5 && ( $# != 6 || ${6-} != --without-ui ) ]]; then
     echo "usage: $0 SDK_DIR VERSION LINUX_ARM64_BINARY_DIR OUTPUT_DIR SOURCE_DATE_EPOCH [--without-ui]" >&2
+    echo "LINUX_ARM64_BINARY_DIR holds spoofskipper, spoofskipper-capture-cleanup and nowarp/spoofskipper" >&2
     exit 2
 fi
 
@@ -14,7 +15,7 @@ version=$2
 binary_dir=$(realpath -- "$3")
 output=$(realpath -m -- "$4")
 epoch=$5
-packages=(spoofskipper)
+packages=(spoofskipper spoofskipper-nowarp)
 if [[ $# == 5 ]]; then
     packages+=(spoofskipper-ui)
 fi
@@ -27,7 +28,7 @@ if [[ ! -x "$sdk/staging_dir/host/bin/apk" || ! -d "$sdk/package" ]]; then
     echo 'an extracted APK-capable OpenWrt SDK is required' >&2
     exit 2
 fi
-for name in spoofskipper spoofskipper-capture-cleanup; do
+for name in spoofskipper spoofskipper-capture-cleanup nowarp/spoofskipper; do
     binary="$binary_dir/$name"
     if ! LC_ALL=C readelf -h "$binary" | grep -E 'Machine:[[:space:]]+AArch64' >/dev/null; then
         echo "$name must be Linux ARM64 ELF" >&2
@@ -45,6 +46,7 @@ trap 'rm -rf -- "$package_dir"' EXIT
 cp -R -- "$repo/openwrt/package/." "$package_dir/"
 mkdir "$package_dir/src"
 install -m755 "$binary_dir/spoofskipper" "$binary_dir/spoofskipper-capture-cleanup" "$package_dir/src/"
+install -Dm755 "$binary_dir/nowarp/spoofskipper" "$package_dir/src/nowarp/spoofskipper"
 install -Dm644 "$repo/engine/LICENSE" "$package_dir/src/LICENSE"
 if [[ $# == 5 ]]; then
     python3 "$repo/openwrt/stage-clash-ui.py" "$package_dir/src"

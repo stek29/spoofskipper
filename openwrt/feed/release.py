@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+# Every release carries all packages; the stable index lists them together.
+PACKAGES = ("spoofskipper", "spoofskipper-nowarp", "spoofskipper-ui")
 TAG = re.compile(r"openwrt-v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-r1")
 
 
@@ -58,7 +60,7 @@ def publish(version, signed, pages):
     tag = f"openwrt-v{version}-r1"
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid version")
-    assets = [f"{name}-{version}-r1.apk" for name in ("spoofskipper", "spoofskipper-ui")]
+    assets = [f"{name}-{version}-r1.apk" for name in PACKAGES]
     assets += ["packages.adb", "spoofskipper.pem", "build-info.txt", "SHA256SUMS"]
     existing = check_releases(list_releases(repo), tag, revision)
     # GitHub ignores --target if a tag already exists. Resolve annotated tags
@@ -93,7 +95,7 @@ def publish(version, signed, pages):
         shutil.copy(download / "spoofskipper.pem", keys)
         apk = Path(os.environ["OPENWRT_SDK_DIR"]) / "staging_dir/host/bin/apk"
         subprocess.run([apk, "verify", "--keys-dir", keys, download / "packages.adb"], check=True)
-        for name in assets[:2]:
+        for name in assets[:len(PACKAGES)]:
             subprocess.run([apk, "verify", "--keys-dir", keys, download / name], check=True)
         dest = pages / "openwrt/25.12/aarch64_cortex-a53"
         dest.mkdir(parents=True)
