@@ -49,8 +49,10 @@ nowarp="$tmp/download/spoofskipper-nowarp-$version-r1.apk"
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/nowarp" "$nowarp"
 cmp "$binaries/nowarp/spoofskipper" "$tmp/nowarp/usr/bin/spoofskipper"
 cmp "$binaries/spoofskipper-capture-cleanup" "$tmp/nowarp/usr/libexec/spoofskipper-capture-cleanup"
-# Same file set as the full package; only the engine binary differs.
-diff <(cd "$tmp/extracted" && find . | sort) <(cd "$tmp/nowarp" && find . | sort)
+# Same file set as the full package apart from apk's per-package file list;
+# only the engine binary differs.
+files() { (cd "$1" && find . -not -path './lib/apk/packages/*' | sort); }
+diff <(files "$tmp/extracted") <(files "$tmp/nowarp")
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/ui" \
     "$tmp/download/spoofskipper-ui-$version-r1.apk"
 test -s "$tmp/ui/usr/share/spoofskipper/clash-ui/index.html"
