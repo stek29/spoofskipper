@@ -44,14 +44,42 @@ type runState struct {
 	recoveryAttempted bool
 	lastEvent         string
 	lastUpdate        time.Time
+	published         time.Time
+	summary           statusSummary
 }
 
 func (st *runState) log(event string, fields map[string]any) { st.s.options.Log(event, fields) }
 
-func (st *runState) update() {
+// statusRefresh is how often the loop republishes the fallback status. Readers
+// normally get a fresh snapshot built on request: building one walks every
+// candidate and selector, so doing it on every 100 ms tick churned megabytes a
+// second on large configurations.
+const statusRefresh = 30 * time.Second
+
+// buildStatus snapshots the loop's state and publishes it as the fallback.
+func (st *runState) buildStatus() Status {
 	_, stuck := render.RenderState()
 	now := time.Now()
-	st.s.status.Store(Status{Capture: st.lifecycle.captureStatus(), Running: st.lifecycle.Core != nil, Refreshing: st.job != nil, RenderStuck: stuck, LastEvent: st.lastEvent, LastUpdate: st.lastUpdate, CoreVersion: engine.Version(), Measurements: st.probes.Snapshot(now), PassiveTraffic: st.tracker.Snapshot(), TrafficSeen: st.tracker.Seen(), Providers: st.providerStatus.snapshot(now)})
+	status := Status{Capture: st.lifecycle.captureStatus(), Running: st.lifecycle.Core != nil, Refreshing: st.job != nil, RenderStuck: stuck, LastEvent: st.lastEvent, LastUpdate: st.lastUpdate, CoreVersion: engine.Version(), Measurements: st.probes.Snapshot(now), PassiveTraffic: st.tracker.Snapshot(), TrafficSeen: st.tracker.Seen(), Providers: st.providerStatus.snapshot(now)}
+	st.s.status.Store(status)
+	st.published = now
+	return status
+}
+
+// update republishes the fallback status when it is due or the loop's own
+// summary changed, so a busy loop still leaves a recent view behind.
+func (st *runState) update() {
+	summary := statusSummary{running: st.lifecycle.Core != nil, refreshing: st.job != nil, event: st.lastEvent, at: st.lastUpdate}
+	if summary != st.summary || time.Since(st.published) >= statusRefresh {
+		st.summary = summary
+		st.buildStatus()
+	}
+}
+
+type statusSummary struct {
+	running, refreshing bool
+	event               string
+	at                  time.Time
 }
 
 // stopJob cancels the running refresh and waits for its worker to finish.
@@ -64,6 +92,11 @@ func (st *runState) stopJob() {
 }
 
 func (st *runState) run() error {
+	st.s.running.Store(true)
+	defer func() {
+		st.s.running.Store(false)
+		st.buildStatus()
+	}()
 	for {
 		if st.ctx.Err() != nil {
 			return nil
@@ -84,6 +117,8 @@ func (st *runState) run() error {
 			return nil
 		case command := <-st.s.requests:
 			st.request(command)
+		case reply := <-st.s.statusRequests:
+			reply <- st.buildStatus()
 		case <-st.captureEvents:
 			// Callbacks are postpublication and multiple tags can signal the same generation.
 			st.lifecycle.capture.next = time.Time{}

@@ -57,6 +57,8 @@ type Service struct {
 	installs        chan sourceInstall
 	rebenches       chan rebenchRequest
 	status          atomic.Value
+	statusRequests  chan chan Status
+	running         atomic.Bool
 	shutdownTimeout atomic.Int64
 }
 
@@ -84,7 +86,7 @@ func New(options Options) (*Service, error) {
 	if options.Log == nil {
 		options.Log = func(string, map[string]any) {}
 	}
-	s := &Service{options: options, requests: make(chan string, 8), installs: make(chan sourceInstall), rebenches: make(chan rebenchRequest)}
+	s := &Service{options: options, requests: make(chan string, 8), installs: make(chan sourceInstall), rebenches: make(chan rebenchRequest), statusRequests: make(chan chan Status)}
 	s.status.Store(Status{CoreVersion: engine.Version()})
 	s.shutdownTimeout.Store(int64(seconds(settings.Defaults().ShutdownTimeout)))
 	return s, nil
@@ -103,7 +105,30 @@ func (s *Service) Request(command string) error {
 	}
 }
 
-func (s *Service) Status() any { return s.status.Load().(Status) }
+// statusWait bounds how long a reader waits for the event loop to build a
+// fresh status before falling back to the last published one.
+const statusWait = 2 * time.Second
+
+// Status returns a snapshot built on demand by the event loop, which owns the
+// scheduler state. While the loop is busy (a core restart, for example) or not
+// running, it returns the last published snapshot instead.
+func (s *Service) Status() any {
+	if s.running.Load() {
+		reply := make(chan Status, 1)
+		timeout := time.NewTimer(statusWait)
+		defer timeout.Stop()
+		select {
+		case s.statusRequests <- reply:
+			select {
+			case status := <-reply:
+				return status
+			case <-timeout.C:
+			}
+		case <-timeout.C:
+		}
+	}
+	return s.status.Load().(Status)
+}
 
 // ShutdownTimeout bounds process termination, not a live core replacement.
 func (s *Service) ShutdownTimeout() time.Duration { return time.Duration(s.shutdownTimeout.Load()) }
