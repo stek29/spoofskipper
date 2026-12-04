@@ -5,8 +5,10 @@ package engine
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/option"
 )
@@ -43,6 +45,35 @@ func TestProtocolsBuild(t *testing.T) {
 	if err := Check(ctx, options); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Check builds a box it never starts. Closing it must still release the
+// WireGuard endpoint's gVisor stack, or every configuration check leaks one
+// TCP processor goroutine per CPU and everything the stack references.
+func TestCheckReleasesEndpointStacks(t *testing.T) {
+	ctx := BaseContext(context.Background())
+	options, err := Parse(ctx, []byte(protocols))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := gvisorProcessors()
+	for range 3 {
+		if err := Check(ctx, options); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for gvisorProcessors() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if after := gvisorProcessors(); after > before {
+		t.Fatalf("gVisor TCP processors: %d before checks, %d after", before, after)
+	}
+}
+
+func gvisorProcessors() int {
+	buf := make([]byte, 1<<22)
+	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "tcp.(*processor).start")
 }
 
 func TestStartAndClose(t *testing.T) {
