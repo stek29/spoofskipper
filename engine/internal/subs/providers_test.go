@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -520,4 +521,93 @@ func canonical(t *testing.T, value any) string {
 	}
 	data, _ = json.Marshal(generic)
 	return string(data)
+}
+
+func utlsFingerprint(outbound map[string]any) string {
+	tls, _ := outbound["tls"].(map[string]any)
+	utls, _ := tls["utls"].(map[string]any)
+	fingerprint, _ := utls["fingerprint"].(string)
+	return fingerprint
+}
+
+func TestSubscriptionFingerprintModes(t *testing.T) {
+	const reality = "vless://uuid@localhost:443?security=reality&pbk=public&sid=01"
+	links := strings.Join([]string{
+		"trojan://secret@localhost:443?fp=edge#edge",
+		"trojan://secret@localhost:443?fp=IOS#ios",
+		"trojan://secret@localhost:443?fp=android#android",
+		reality + "&fp=qq#reality_qq",
+		reality + "&fp=android#reality_android",
+		reality + "#reality_none",
+		"trojan://secret@localhost:443?fp=hellochrome_120#xray_name",
+		"trojan://secret@localhost:443?fp=unsafe#unsafe",
+		"trojan://secret@localhost:443?fp=private-unknown#unknown",
+		"trojan://secret@localhost:443#none",
+	}, "\n")
+	f := newFixture(t, "inherit", "explicit", "own", "preserve", "empty")
+	for _, prefix := range []string{"inherit", "explicit", "own", "preserve", "empty"} {
+		f.served.set(prefix, body(links))
+	}
+	f.spec(1)["fingerprints"] = "inherit"
+	f.spec(2)["fingerprints"] = []any{"firefox"}
+	f.spec(3)["fingerprints"] = "preserve"
+	f.spec(4)["fingerprints"] = []any{}
+	f.specs["outbound_settings"] = map[string]any{"fingerprints": []any{"safari"}}
+	pending := f.refresh(f.providers(), nil, false)
+
+	all := func(fingerprint string) map[string]string {
+		want := map[string]string{}
+		for _, name := range []string{"edge", "ios", "android", "reality_qq", "reality_android",
+			"reality_none", "xray_name", "unsafe", "unknown", "none"} {
+			want[name] = fingerprint
+		}
+		return want
+	}
+	preserved := all("safari")
+	maps.Copy(preserved, map[string]string{"edge": "edge", "ios": "ios", "android": "android", "reality_qq": "qq"})
+	// No pool: the links as the parser reads them, Chrome's by default and none
+	// for a name sing-box does not know.
+	parsed := map[string]string{"edge": "edge", "ios": "ios", "android": "android", "reality_qq": "qq",
+		"reality_android": "android", "reality_none": "chrome", "xray_name": "chrome", "unsafe": "",
+		"unknown": "", "none": "chrome"}
+	for prefix, want := range map[string]map[string]string{
+		"inherit": all("safari"), "explicit": all("safari"), "own": all("firefox"),
+		"preserve": preserved, "empty": parsed,
+	} {
+		snapshot := pending[prefix]
+		if snapshot == nil {
+			t.Fatalf("%s: refresh failed: %v", prefix, f.events)
+		}
+		got := map[string]string{}
+		for _, outbound := range snapshot.Output.Outbounds {
+			if _, marked := outbound[transform.SuppliedFingerprintKey]; marked {
+				t.Errorf("%s: the mark of a supplied fingerprint was left in %v", prefix, outbound["tag"])
+			}
+			got[strings.TrimPrefix(outbound["tag"].(string), prefix+"_")] = utlsFingerprint(outbound)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got fingerprints %v, want %v", prefix, got, want)
+		}
+	}
+}
+
+func TestSubscriptionFingerprintSettingValidated(t *testing.T) {
+	for _, invalid := range []any{nil, "keep", "own", "", "chrome", []any{"android"}, []any{"chrome", "private-unknown"},
+		[]any{"chrome", "chrome"}, []any{1}, map[string]any{"mode": "preserve"}, json.Number("1")} {
+		f := newFixture(t, "a")
+		f.spec(0)["fingerprints"] = invalid
+		_, err := f.tryProviders()
+		if err == nil {
+			t.Errorf("accepted fingerprints %#v", invalid)
+		} else if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), f.server.URL) {
+			t.Errorf("error quotes input: %v", err)
+		}
+	}
+	for _, valid := range []any{"inherit", "preserve", []any{}, []any{"chrome", "randomized"}} {
+		f := newFixture(t, "a")
+		f.spec(0)["fingerprints"] = valid
+		if _, err := f.tryProviders(); err != nil {
+			t.Errorf("rejected fingerprints %#v: %v", valid, err)
+		}
+	}
 }

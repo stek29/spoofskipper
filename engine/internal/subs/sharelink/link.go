@@ -19,6 +19,10 @@ import (
 type Outbound struct {
 	Type string
 	Tag  string
+	// SuppliedFingerprint is set when the link names its uTLS fingerprint (fp) by a
+	// name sing-box knows, so the fingerprint is the link's own and not a default or a
+	// substitute.
+	SuppliedFingerprint bool
 	// the options as the configuration writes them, without the type and the tag
 	options *object
 }
@@ -173,7 +177,7 @@ func Decode(link string) (*Outbound, []string, error) {
 	for _, key := range unknown {
 		d.warn(key, " is not supported and is ignored")
 	}
-	return &Outbound{Type: linkScheme.outbound, Tag: d.tag, options: options}, d.warnings, nil
+	return &Outbound{Type: linkScheme.outbound, Tag: d.tag, SuppliedFingerprint: d.suppliedFingerprint, options: options}, d.warnings, nil
 }
 
 // consistent refuses what the options of an outbound say together and none says alone.
@@ -424,6 +428,8 @@ type decoder struct {
 	// the parameters the scheme reads
 	known    map[string]bool
 	warnings []string
+	// the link named a fingerprint sing-box knows (see utlsOf)
+	suppliedFingerprint bool
 }
 
 // reads marks the parameters the scheme reads: any other gets a warning.

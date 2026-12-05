@@ -31,6 +31,9 @@ type Options struct {
 	GroupFallback string
 
 	ExcludeTransportTypes []string
+
+	// Fingerprints is the subscription's uTLS fingerprint setting.
+	Fingerprints FingerprintPolicy
 }
 
 // ValidateTemplates checks the pattern-independent template syntax and that
@@ -89,6 +92,7 @@ func ParseOptions(spec map[string]any) (Options, error) {
 		return Options{}, errors.New("each subscription must include a non-empty string url")
 	}
 	o.URL = url
+	var err error
 
 	if raw := spec["exclude_transport_types"]; raw != nil {
 		bad := errors.New("exclude_transport_types must be an array of non-empty strings")
@@ -104,6 +108,10 @@ func ParseOptions(spec map[string]any) (Options, error) {
 			}
 			o.ExcludeTransportTypes = append(o.ExcludeTransportTypes, s)
 		}
+	}
+
+	if o.Fingerprints, err = readFingerprintPolicy(spec["fingerprints"]); err != nil {
+		return Options{}, err
 	}
 
 	// Strings; null leaves the default, and so does "" for the templates.

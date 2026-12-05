@@ -206,3 +206,83 @@ func TestRegexClasses(t *testing.T) {
 		}
 	}
 }
+
+func TestAssignFingerprintsKeepsSuppliedFingerprints(t *testing.T) {
+	outbound := func(tag, fingerprint string, reality, supplied bool) map[string]any {
+		tls := map[string]any{"enabled": true}
+		if fingerprint != "" {
+			tls["utls"] = map[string]any{"enabled": true, "fingerprint": fingerprint}
+		}
+		if reality {
+			tls["reality"] = map[string]any{"enabled": true}
+		}
+		o := map[string]any{"type": "vless", "tag": tag, "tls": tls}
+		if supplied {
+			o[SuppliedFingerprintKey] = true
+		}
+		return o
+	}
+	in := Output{Outbounds: []map[string]any{
+		outbound("edge", "edge", false, true),
+		outbound("android", "android", false, true),
+		outbound("reality_ios", "ios", true, true),
+		outbound("reality_android", "android", true, true),
+		outbound("reality_360", "360", true, true),
+		outbound("unmarked", "qq", false, false),
+		outbound("no_utls", "", false, true),
+	}}
+	want := []string{"edge", "android", "ios", "safari", "safari", "safari", "safari"}
+	for _, pool := range [][]string{{"safari"}, nil} {
+		got := AssignFingerprints(in, pool)
+		for i, o := range got.Outbounds {
+			if _, marked := o[SuppliedFingerprintKey]; marked {
+				t.Errorf("pool %v: mark left on %v", pool, o["tag"])
+			}
+			fingerprint, expected := fingerprintOf(o), want[i]
+			if pool == nil {
+				expected = fingerprintOf(in.Outbounds[i])
+			}
+			if fingerprint != expected {
+				t.Errorf("pool %v: %v got %q, want %q", pool, o["tag"], fingerprint, expected)
+			}
+		}
+	}
+	if _, marked := in.Outbounds[0][SuppliedFingerprintKey]; !marked {
+		t.Error("input was modified")
+	}
+}
+
+func fingerprintOf(outbound map[string]any) string {
+	utls, _ := outbound["tls"].(map[string]any)["utls"].(map[string]any)
+	fingerprint, _ := utls["fingerprint"].(string)
+	return fingerprint
+}
+
+func TestSubscriptionFingerprintPolicy(t *testing.T) {
+	global := []string{"chrome"}
+	for _, c := range []struct {
+		raw      any
+		preserve bool
+		pool     []string
+	}{
+		{nil, false, global},
+		{"inherit", false, global},
+		{"preserve", true, global},
+		{[]any{"firefox", "qq"}, false, []string{"firefox", "qq"}},
+		{[]any{}, false, []string{}},
+	} {
+		o, err := ParseOptions(map[string]any{"url": "https://example.test", "fingerprints": c.raw})
+		if err != nil {
+			t.Fatalf("%v: %v", c.raw, err)
+		}
+		if o.Fingerprints.Preserve() != c.preserve || !slices.Equal(o.Fingerprints.Resolve(global), c.pool) {
+			t.Errorf("%v: got %+v", c.raw, o.Fingerprints)
+		}
+	}
+	for _, invalid := range []any{"private", "own", []any{"android"}, []any{"private"}, []any{"qq", "qq"}, true} {
+		_, err := ParseOptions(map[string]any{"url": "https://example.test", "fingerprints": invalid})
+		if err == nil || strings.Contains(err.Error(), "private") {
+			t.Errorf("%v: want an error without input, got %v", invalid, err)
+		}
+	}
+}

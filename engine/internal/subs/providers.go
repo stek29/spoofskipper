@@ -185,7 +185,7 @@ func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any
 	if output, err = transform.ApplyOutboundSettings(output, global, types); err != nil {
 		return Output{}, Metadata{}, err
 	}
-	output = transform.AssignFingerprints(output, p.Config.Fingerprints)
+	output = transform.AssignFingerprints(output, options.Fingerprints.Resolve(p.Config.Fingerprints))
 	for _, outbound := range output.Outbounds {
 		if err := links.ValidateOutbound(outbound); err != nil {
 			return Output{}, Metadata{}, err
@@ -223,7 +223,8 @@ func ParseBody(body string, options transform.Options, log Logger) (Output, erro
 	proxyLinks := len(found)
 	outbounds := make([]map[string]any, 0, len(found))
 	for _, link := range found {
-		outbound, count, err := links.ParseLinkWithWarnings(link)
+		parsed, err := links.ParseProviderLink(link)
+		outbound, count := parsed.Outbound, parsed.Warnings
 		if errors.Is(err, links.ErrHTTPNotProxy) {
 			unsupported++
 			proxyLinks--
@@ -236,6 +237,9 @@ func ParseBody(body string, options transform.Options, log Logger) (Output, erro
 			return Output{}, err
 		}
 		warnings += count
+		if parsed.SuppliedFingerprint && options.Fingerprints.Preserve() {
+			outbound[transform.SuppliedFingerprintKey] = true
+		}
 		outbounds = append(outbounds, outbound)
 	}
 	if proxyLinks == 0 {

@@ -120,6 +120,62 @@ func ApplyOutboundSettings(out Output, global map[string]any, types map[string]m
 // android and 360 lack it.
 var poolFingerprints = []string{"chrome", "firefox", "edge", "safari", "ios", "qq", "random", "randomized"}
 
+// noRealityFingerprints are the presets sing-box knows that a Reality server refuses.
+var noRealityFingerprints = []string{"android", "360"}
+
+// The modes of a subscription's fingerprints setting.
+const (
+	// FingerprintsInherit uses outbound_settings.fingerprints.
+	FingerprintsInherit = "inherit"
+	// FingerprintsOwn uses the subscription's own pool.
+	FingerprintsOwn = "own"
+	// FingerprintsPreserve keeps the fingerprint each link supplies and uses
+	// outbound_settings.fingerprints for the rest.
+	FingerprintsPreserve = "preserve"
+)
+
+// FingerprintPolicy is a subscription's fingerprints setting: absent or
+// "inherit", a list (its own pool) or "preserve".
+type FingerprintPolicy struct {
+	// Mode is "" (inherit), FingerprintsOwn or FingerprintsPreserve.
+	Mode string
+	// Pool is the subscription's own pool with FingerprintsOwn.
+	Pool []string
+}
+
+// Preserve reports whether links keep the fingerprints they supply.
+func (p FingerprintPolicy) Preserve() bool { return p.Mode == FingerprintsPreserve }
+
+// Resolve gives the pool the subscription's outbounds are assigned from.
+func (p FingerprintPolicy) Resolve(global []string) []string {
+	if p.Mode == FingerprintsOwn {
+		return p.Pool
+	}
+	return global
+}
+
+func readFingerprintPolicy(raw any) (FingerprintPolicy, error) {
+	switch value := raw.(type) {
+	case nil:
+		return FingerprintPolicy{}, nil
+	case string:
+		switch value {
+		case FingerprintsInherit:
+			return FingerprintPolicy{}, nil
+		case FingerprintsPreserve:
+			return FingerprintPolicy{Mode: FingerprintsPreserve}, nil
+		}
+	case []any:
+		pool, err := readPool(value, "subscription fingerprints")
+		if err != nil {
+			return FingerprintPolicy{}, err
+		}
+		return FingerprintPolicy{Mode: FingerprintsOwn, Pool: pool}, nil
+	}
+	return FingerprintPolicy{}, fmt.Errorf("subscription fingerprints must be %q, %q or a list of distinct values of %s",
+		FingerprintsInherit, FingerprintsPreserve, strings.Join(poolFingerprints, ", "))
+}
+
 // ReadFingerprints reads outbound_settings.fingerprints. Unlike the other
 // settings, an explicit null is invalid.
 func ReadFingerprints(config map[string]any) ([]string, error) {
@@ -127,16 +183,22 @@ func ReadFingerprints(config map[string]any) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool := []string{}
 	raw, present := settings["fingerprints"]
 	if !present {
-		return pool, nil
+		return []string{}, nil
 	}
-	invalid := fmt.Errorf("outbound_settings.fingerprints must be distinct values of %s", strings.Join(poolFingerprints, ", "))
+	return readPool(raw, "outbound_settings.fingerprints")
+}
+
+// readPool reads a list of distinct pool presets. path must not contain
+// private input.
+func readPool(raw any, path string) ([]string, error) {
+	invalid := fmt.Errorf("%s must be distinct values of %s", path, strings.Join(poolFingerprints, ", "))
 	list, ok := raw.([]any)
 	if !ok {
 		return nil, invalid
 	}
+	pool := []string{}
 	for _, item := range list {
 		fp, ok := item.(string)
 		if !ok || !slices.Contains(poolFingerprints, fp) || slices.Contains(pool, fp) {
@@ -147,16 +209,27 @@ func ReadFingerprints(config map[string]any) ([]string, error) {
 	return pool, nil
 }
 
+// SuppliedFingerprintKey marks a parsed outbound whose link supplied a
+// fingerprint to preserve. AssignFingerprints removes it.
+const SuppliedFingerprintKey = "$supplied_fingerprint"
+
 // AssignFingerprints spreads the pool over uTLS-capable outbounds by a hash of the tag,
-// stable across refreshes; it overrides the link's fingerprint. The input is
-// not modified.
+// stable across refreshes; it overrides the link's fingerprint, except on an
+// outbound marked with SuppliedFingerprintKey whose fingerprint can be kept. It
+// removes the marks. The input is not modified.
 func AssignFingerprints(out Output, pool []string) Output {
-	if len(pool) == 0 {
-		return out
-	}
 	outbounds := make([]map[string]any, 0, len(out.Outbounds))
+	changed := false
 	for _, outbound := range out.Outbounds {
-		if tls, ok := outbound["tls"].(map[string]any); ok && tls["enabled"] == true && supportsFingerprint(outbound, tls) {
+		_, supplied := outbound[SuppliedFingerprintKey]
+		if supplied {
+			outbound = maps.Clone(outbound)
+			delete(outbound, SuppliedFingerprintKey)
+			changed = true
+		}
+		tls, ok := outbound["tls"].(map[string]any)
+		if len(pool) > 0 && ok && tls["enabled"] == true && supportsFingerprint(outbound, tls) &&
+			!(supplied && keepsFingerprint(tls)) {
 			tag, _ := outbound["tag"].(string)
 			sum := sha256.Sum256([]byte(tag))
 			index := binary.BigEndian.Uint32(sum[:4]) % uint32(len(pool))
@@ -164,10 +237,26 @@ func AssignFingerprints(out Output, pool []string) Output {
 			tls["utls"] = map[string]any{"enabled": true, "fingerprint": pool[index]}
 			outbound = maps.Clone(outbound)
 			outbound["tls"] = tls
+			changed = true
 		}
 		outbounds = append(outbounds, outbound)
 	}
+	if !changed {
+		return out
+	}
 	return Output{Outbounds: outbounds, Groups: out.Groups}
+}
+
+// keepsFingerprint reports whether the outbound's own uTLS fingerprint can be
+// kept: it is enabled, and a Reality server accepts it.
+func keepsFingerprint(tls map[string]any) bool {
+	utls, _ := tls["utls"].(map[string]any)
+	fingerprint, _ := utls["fingerprint"].(string)
+	if utls["enabled"] != true || fingerprint == "" {
+		return false
+	}
+	reality, _ := tls["reality"].(map[string]any)
+	return reality["enabled"] != true || !slices.Contains(noRealityFingerprints, fingerprint)
 }
 
 func supportsFingerprint(outbound, tls map[string]any) bool {

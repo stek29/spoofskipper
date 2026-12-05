@@ -26,35 +26,52 @@ func ParseLink(link string) (map[string]any, error) {
 // ParseLinkWithWarnings also returns the number of ignored settings. Warning
 // text can contain secrets.
 func ParseLinkWithWarnings(link string) (map[string]any, int, error) {
+	parsed, err := ParseProviderLink(link)
+	return parsed.Outbound, parsed.Warnings, err
+}
+
+// Parsed is one share link parsed for a provider.
+type Parsed struct {
+	Outbound map[string]any
+	// Warnings is the number of ignored settings.
+	Warnings int
+	// SuppliedFingerprint reports that the link named its uTLS fingerprint by a
+	// name sing-box knows.
+	SuppliedFingerprint bool
+}
+
+// ParseProviderLink is ParseLinkWithWarnings that also reports whether the
+// link supplied its own uTLS fingerprint.
+func ParseProviderLink(link string) (Parsed, error) {
 	outbound, warnings, err := sharelink.Decode(link)
 	if err != nil {
 		var refusal *sharelink.Refusal
 		if errors.As(err, &refusal) {
 			switch refusal.ID {
 			case "xhttp":
-				return nil, 0, ErrXHTTP
+				return Parsed{}, ErrXHTTP
 			case "http-not-a-proxy":
-				return nil, 0, ErrHTTPNotProxy
+				return Parsed{}, ErrHTTPNotProxy
 			case "vless-encryption", "certificate-pin", "reality-pqv":
-				return nil, 0, errors.New(sharelink.PlainMessage(err.Error(), nil))
+				return Parsed{}, errors.New(sharelink.PlainMessage(err.Error(), nil))
 			}
 		}
 		// Decoder diagnostics can include untrusted parameter names and values.
-		return nil, 0, errInvalidLink
+		return Parsed{}, errInvalidLink
 	}
 	data, err := singjson.Marshal(outbound)
 	if err != nil {
-		return nil, 0, errInvalidLink
+		return Parsed{}, errInvalidLink
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	var result map[string]any
 	if err := decoder.Decode(&result); err != nil {
-		return nil, 0, errInvalidLink
+		return Parsed{}, errInvalidLink
 	}
 	result["tag"] = outbound.Tag
 	if err := ValidateOutbound(result); err != nil {
-		return nil, 0, err
+		return Parsed{}, err
 	}
-	return result, len(warnings), nil
+	return Parsed{Outbound: result, Warnings: len(warnings), SuppliedFingerprint: outbound.SuppliedFingerprint}, nil
 }
