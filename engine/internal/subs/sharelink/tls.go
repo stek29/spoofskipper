@@ -44,6 +44,7 @@ func (d *decoder) utlsOf(fingerprint string, reality bool) (*option.OutboundUTLS
 	case fingerprint == "":
 		fingerprint = "chrome"
 	case utlsNames[fingerprint]:
+		d.suppliedFingerprint = true
 	case (fingerprint == "unsafe" || fingerprint == "hellogolang") && !reality:
 		return nil, nil
 	default:

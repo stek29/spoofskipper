@@ -96,7 +96,7 @@ func ParseConfig(raw map[string]any) (Config, error) {
 func validateSpec(entry map[string]any) error {
 	if !nonNullFields(entry, "url", "prefix", "refresh_seconds", "headers", "name_regex",
 		"ignore_regex", "group_exclude_regex", "group_fallback", "tag_template", "group_template",
-		"exclude_transport_types") {
+		"exclude_transport_types", "fingerprints") {
 		return errSpecs
 	}
 	options, err := transform.ParseOptions(entry)

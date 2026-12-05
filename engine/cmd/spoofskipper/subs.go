@@ -134,7 +134,7 @@ func cmdSubsParse(args []string, in io.Reader, out io.Writer) error {
 	if output, err = transform.ApplyOutboundSettings(output, global, types); err != nil {
 		return err
 	}
-	output = transform.AssignFingerprints(output, providers.Fingerprints)
+	output = transform.AssignFingerprints(output, options.Fingerprints.Resolve(providers.Fingerprints))
 	for _, outbound := range output.Outbounds {
 		if err := links.ValidateOutbound(outbound); err != nil {
 			return err

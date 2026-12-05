@@ -228,6 +228,34 @@ metadata. Use the builder argument to compose native outbounds and selectors.
 For the optional native Clash API, use sing-box's `experimental.clash_api`
 configuration.
 
+### uTLS fingerprints
+
+`providers.outbound_settings.fingerprints` is a global pool of uTLS
+fingerprints: distinct values of `chrome`, `firefox`, `edge`, `safari`, `ios`,
+`qq`, `random` and `randomized`. When the pool is not empty, it replaces the
+fingerprint of every subscription outbound that can use uTLS. The pool is spread
+over outbounds by a hash of the tag, so each outbound keeps its fingerprint
+across refreshes. Outbounds over QUIC, Hysteria, TUIC, naive and non-Go TLS
+engines are left unchanged.
+
+Each subscription can set `fingerprints` to change this:
+
+| Value | Effect |
+| --- | --- |
+| absent or `'inherit'` | Use the global pool (the default) |
+| a list, e.g. `['firefox', 'safari']` | Use this pool instead. The values are the same as in the global pool. `[]` keeps the fingerprints the links give |
+| `'preserve'` | Keep the fingerprint a link supplies; use the global pool for the others |
+
+With `'preserve'`, a link's fingerprint is kept when its `fp` parameter names a
+fingerprint sing-box knows. This check ignores case. The global pool applies
+when `fp` is absent or has a name sing-box does not know, which includes
+Xray-only names such as `hellochrome_120`, `unsafe` and unknown names. It also
+applies to REALITY links that ask for `android` or `360`, because a REALITY
+server needs a TLS 1.3 X25519 key share that these fingerprints do not offer.
+Validation rejects other values before any provider is fetched. A change takes
+effect when the provider is next fetched, for example after
+`spoofskipper ctl refresh`.
+
 ### Provider DNS and egress
 
 The managed service always uses system policy routing and requires
