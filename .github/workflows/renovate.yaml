@@ -7,10 +7,6 @@ on:
   issues:
     types:
       - edited
-  pull_request_target:
-    types:
-      - edited
-      - closed
 
 concurrency:
   group: ${{ github.workflow }}
@@ -31,10 +27,6 @@ jobs:
       (
         github.event_name == 'issues' &&
         contains(github.event.issue.labels.*.name, 'renovate')
-      ) ||
-      (
-        github.event_name == 'pull_request_target' &&
-        contains(github.event.pull_request.labels.*.name, 'renovate')
       )
 
     runs-on: ubuntu-latest
