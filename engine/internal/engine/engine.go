@@ -12,14 +12,12 @@ import (
 	"sync"
 
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
-	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
 	"github.com/stek29/spoofskipper/engine/internal/policy"
@@ -123,21 +121,8 @@ func Check(ctx context.Context, options option.Options) error {
 	if err != nil {
 		return coreError(ctx, err, "core configuration check failed")
 	}
-	return coreError(ctx, closeUnstarted(ctx, instance), "core check cleanup failed")
-}
-
-// closeUnstarted closes a box that was never started. Box.Close only runs
-// cleanups recorded by the start scope, but constructors already allocate: a
-// WireGuard endpoint builds its gVisor stack and TCP processor goroutines and
-// registers their cleanup at the initialize stage. Without it the stack and
-// everything it references stay alive for the life of the process.
-func closeUnstarted(ctx context.Context, instance *box.Box) error {
-	scope := adapter.NewScope(ctx, logger.NOP())
-	var err error
-	for _, endpoint := range instance.Endpoint().Endpoints() {
-		err = errors.Join(err, endpoint.Start(adapter.StartStateInitialize, scope))
-	}
-	return errors.Join(err, scope.Close(), instance.Close())
+	// The fork closes endpoints that were constructed but never started.
+	return coreError(ctx, instance.Close(), "core check cleanup failed")
 }
 
 // Instance is one running sing-box box.
