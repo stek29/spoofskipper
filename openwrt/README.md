@@ -99,14 +99,27 @@ userspace WireGuard remain available.
 and the gVisor stack (the binary is about 4.4 MB smaller). Profiles with
 `wireguard` endpoints, such as userspace WARP, or `gvisor`/`mixed` TUN stacks
 fail the configuration check; the `system` TUN stack and all other protocols
-remain. Both packages install the same files and conflict with each other.
-Switch in one transaction so the service is replaced rather than removed:
+remain. Both packages install the same files, and apk installs only one.
+
+apk removes the installed variant before it downloads the other, and the router
+may have no internet while no engine runs. Download the package first, check
+the configuration with its binary, then switch from the file:
 
 ```sh
-apk add spoofskipper-nowarp '!spoofskipper'
+apk fetch -o /tmp spoofskipper-nowarp
+mkdir /tmp/nowarp
+apk extract --destination /tmp/nowarp /tmp/spoofskipper-nowarp-*.apk
+/tmp/nowarp/usr/bin/spoofskipper check -config-dir /etc/spoofskipper \
+  -config spoofskipper.jsonnet -state-dir /etc/spoofskipper/state
+apk add /tmp/spoofskipper-nowarp-*.apk '!spoofskipper'
+# Record the name instead of the file's checksum, so upgrades still apply.
+apk add spoofskipper-nowarp
+rm -r /tmp/spoofskipper-nowarp-*.apk /tmp/nowarp
 ```
 
-Switch back with `apk add spoofskipper '!spoofskipper-nowarp'`. Use the full `build` target for profiles
+Switch back the same way with the names exchanged:
+`apk add /tmp/spoofskipper-[0-9]*.apk '!spoofskipper-nowarp'`, then
+`apk add spoofskipper`. Use the full `build` target for profiles
 requiring that separate API service. The cleanup executable links only the
 shared kernel-state recovery code, not the manager's configuration and capture
 compilers.
