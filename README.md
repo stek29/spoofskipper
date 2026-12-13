@@ -6,7 +6,6 @@ a set of tools to bypass censorship
 ### zapret2
 
 DPI bypass now ships as the `zapret2` OpenWrt package; see [openwrt/README.md](openwrt/README.md).
-The former Docker stack (zapret2, unbound and TAYGA containers) has been retired.
 
 ### [sing-box](https://sing-box.sagernet.org)
 
@@ -238,7 +237,7 @@ outbound through `detour`. The following object is the return value of `override
 }
 ```
 
-### run
+### status page
 
 The optional static status page shows provider refreshes and reported quota,
 per-selector scores and decision rules, probe schedules, and passive traffic.
