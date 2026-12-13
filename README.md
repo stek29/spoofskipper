@@ -1,30 +1,18 @@
 # spoofskipper
-a set of containers to bypass censorship
+a set of tools to bypass censorship
 
 ## components
 
-### [unbound](https://unbound.net/)
+### zapret2
 
-Provides DNS64 to use with Tayga
-
-### [TAYGA](https://github.com/apalrd/tayga)
-
-NAT64 implemented in user-space with tun
-
-### [zapret2](https://github.com/bol-van/zapret2)
-
-> A stand-alone (without 3rd party servers) DPI circumvention tool
-
-used in combination with unbound and tayga for some bypasses.
-`nfqws2` strategy is configured in `config/zapret2.sh` as the `NFQWS2_OPTS` array
-(profiles separated with `--new`, see the [zapret2 manual](https://github.com/bol-van/zapret2/blob/master/docs/manual.en.md)).
-extra global options (e.g. `--debug=1`) can be passed with the `NFQWS2_EXTRA_ARGS` env var.
+DPI bypass now ships as the `zapret2` OpenWrt package; see [openwrt/README.md](openwrt/README.md).
+The former Docker stack (zapret2, unbound and TAYGA containers) has been retired.
 
 ### [sing-box](https://sing-box.sagernet.org)
 
 core part - manages dns routing:
 - to be proxied -- responds with `fakeip` addresses
-- to be zapret'ed -- forwards to `unbound` running in `zapret` container in dns64 only mode
+- to be zapret'ed -- forwarded to the configured `zapret_dns` server
 - others -- forwarded to upstream resolver, returned as-is
 
 and runs tunnels themselves. it's expected that its `fakeip` range will be routed to the engine host,
@@ -250,73 +238,7 @@ outbound through `detour`. The following object is the return value of `override
 }
 ```
 
-### network
-
-expose containers into external network, while keeping them in their netns.
-
-set up routing on host network, or use different network type, for example -- macvlan:
-```yml
-# docker-compose.macvlan.yml
-services:
-  zapret:
-    networks:
-      default:
-        ipv4_address: '192.168.1.2'
-        mac_address: '02:ca:fe:ba:be:02'
-        ipv6_address: 'fc00:::ca:feff:feba:be02'
-        driver_opts:
-          com.docker.network.endpoint.sysctls: >-
-            net.ipv6.conf.IFNAME.accept_ra=2
-
-networks:
-  default:
-    driver: macvlan
-    driver_opts:
-      parent: eth0
-    ipam:
-      config:
-        - subnet: 192.168.1.0/24
-          gateway: '192.168.1.1'
-          ip_range: 192.168.1.0/24
-        - subnet: 'fc00::/64'
-```
-
-route the `nat64` range to the `zapret` container (and the engine's `fakeip` range to the engine host) on your network (static routes are enough)
-
 ### run
-The Go engine with embedded sing-box is no longer shipped as a container; install
-it natively from the signed APK repository (see below). The compose file runs only
-the `zapret`, `unbound` and `tayga` containers.
-
-These images are built and published to GHCR from the pinned versions in
-`.env`. Their tags combine the upstream revision and the local package version.
-
-```sh
-REVISION_ALPINE_IMAGE=3.24.2
-REVISION_ZAPRET2=v1.0.5.2
-VERSION_ZAPRET2=1
-# ghcr.io/stek29/spoofskipper/zapret2:v1.0.5.2-3.24.2-1
-```
-
-Bump the matching `VERSION_*` when changing the local Dockerfile or entrypoint for an image.
-Bump the matching `REVISION_*` when updating the upstream component, and reset or bump `VERSION_*`
-as appropriate. The GitHub Actions workflow runs on `.env` changes on `master` and only builds
-image tags that are not already present in GHCR.
-
-To build images locally instead:
-```sh
-docker compose -f docker-compose.build.yml build
-```
-
-Run:
-```sh
-docker compose up -d
-```
-
-or with overrides:
-```sh
-docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
-```
 
 The optional static status page shows provider refreshes and reported quota,
 per-selector scores and decision rules, probe schedules, and passive traffic.
@@ -335,22 +257,6 @@ The engine package includes procd supervision; an optional UI package supplies
 pinned Yacd-meta Clash dashboard assets. Router DNS, firewall and persistent FakeIP routing
 require explicit configuration as described in the package documentation.
 
-### finding a strategy
-`blockcheck2` is bundled in the zapret2 image. run it in a one-off container, so the running
-`nfqws2` and its nftables rules don't interfere with the tests:
-```sh
-docker compose run --rm -it --entrypoint blockcheck2 zapret
-```
-
-to test over the same network as the deployment (e.g. with the macvlan override), stop `zapret` first
-so the static address is free, and pass the same compose files. `unbound` and `tayga` share the network
-of `zapret`, so stop them too, otherwise they're left in a stale network namespace after `zapret` restarts:
-```sh
-docker compose -f docker-compose.yml -f docker-compose.macvlan.yml stop zapret unbound tayga
-docker compose -f docker-compose.yml -f docker-compose.macvlan.yml run --rm -it --entrypoint blockcheck2 zapret
-docker compose -f docker-compose.yml -f docker-compose.macvlan.yml up -d
-```
-
 ## disclaimer
 This project is provided “as is”, without any warranties or liabilities. Use at your own risk.
 See LICENSE (MIT). The `engine/` directory is GPL-3.0-or-later; see `engine/LICENSE`.
@@ -365,8 +271,6 @@ This project uses following projects and relies on them:
 - [SagerNet/sing-box](https://github.com/SagerNet/sing-box)
 - [ViRb3/wgcf](https://github.com/ViRb3/wgcf)
 - [savely-krasovsky/antizapret-sing-box](https://github.com/savely-krasovsky/antizapret-sing-box)
-- [unbound](https://unbound.net/)
-- [apalrd/TAYGA](https://github.com/apalrd/tayga)
 
 Special thanks to the developers of these projects for their invaluable contributions.
 

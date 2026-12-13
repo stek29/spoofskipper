@@ -6,37 +6,10 @@
   ],
   "enabledManagers": [
     "custom.regex",
-    "docker-compose",
     "github-actions",
-    "dockerfile",
     "gomod"
   ],
   "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.env$/"
-      ],
-      "matchStrings": [
-        "REVISION_ALPINE_IMAGE=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "alpine",
-      "datasourceTemplate": "docker",
-      "autoReplaceStringTemplate": "REVISION_ALPINE_IMAGE={{{newValue}}}"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.env$/"
-      ],
-      "matchStrings": [
-        "REVISION_ZAPRET2=(?<currentValue>\\S+)\\nVERSION_ZAPRET2=\\d+"
-      ],
-      "depNameTemplate": "bol-van/zapret2",
-      "datasourceTemplate": "github-releases",
-      "versioningTemplate": "loose",
-      "autoReplaceStringTemplate": "REVISION_ZAPRET2={{{newValue}}}\nVERSION_ZAPRET2=1"
-    },
     {
       "customType": "regex",
       "managerFilePatterns": [
@@ -49,31 +22,6 @@
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "loose",
       "autoReplaceStringTemplate": "ZAPRET2_TAG={{{newValue}}}\nZAPRET2_SHA256={{{newDigest}}}"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^zapret2/Dockerfile$/"
-      ],
-      "matchStrings": [
-        "ARG CURL_VERSION=(?<currentValue>\\S+)"
-      ],
-      "depNameTemplate": "stunnel/static-curl",
-      "datasourceTemplate": "github-releases",
-      "autoReplaceStringTemplate": "ARG CURL_VERSION={{{newValue}}}"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^\\.env$/"
-      ],
-      "matchStrings": [
-        "REVISION_ALPINE_IMAGE=(?<apkmajor>\\d+\\.\\d+)\\.(?<apkmicro>\\d+)\\n(?<middle>[\\s\\S]*?)REVISION_UNBOUND=(?<currentValue>\\S+)\\nVERSION_UNBOUND=\\d+"
-      ],
-      "depNameTemplate": "unbound",
-      "datasourceTemplate": "apk",
-      "registryUrlTemplate": "https://dl-cdn.alpinelinux.org/alpine?branch=v{{{apkmajor}}}&components=main&arch=x86_64",
-      "autoReplaceStringTemplate": "REVISION_ALPINE_IMAGE={{{apkmajor}}}.{{{apkmicro}}}\n{{{middle}}}REVISION_UNBOUND={{{newValue}}}\nVERSION_UNBOUND=1"
     }
   ],
   "labels": [
@@ -106,28 +54,11 @@
       ]
     },
     {
-      "matchManagers": [
-        "docker-compose"
-      ],
-      "matchPackageNames": [
-        "/^ghcr\\.io\\/stek29\\/spoofskipper\\//"
-      ],
-      "enabled": false
-    },
-    {
       "matchPackageNames": [
         "bol-van/zapret2"
       ],
       "prBodyNotes": [
         "Renovate updates the tag and the tarball digest in `openwrt/zapret2/upstream.env`; the build fails on a mismatch, and `bash openwrt/zapret2/pin.sh <tag>` repairs it. After tests pass, bump `VERSION_ENGINE` in `.env` so a new package version is published."
-      ]
-    },
-    {
-      "matchPackageNames": [
-        "stunnel/static-curl"
-      ],
-      "prBodyNotes": [
-        "Bump `VERSION_ZAPRET2` in `.env` in this PR, otherwise no new zapret2 image is published."
       ]
     }
   ]
