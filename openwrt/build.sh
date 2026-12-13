@@ -32,6 +32,12 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! $epoch =~ ^[1-9][0-9]*$ ]]; th
     echo 'expected an X.Y.Z version and a positive source timestamp' >&2
     exit 2
 fi
+# The zapret2 file name is upstream version plus the major here. A minor or patch
+# version would republish that name with other contents.
+if [[ $version != *.0.0 ]]; then
+    echo 'the package version must be X.0.0 while zapret2 is in the feed' >&2
+    exit 2
+fi
 if [[ ! -x "$sdk/staging_dir/host/bin/apk" || ! -d "$sdk/package" ]]; then
     echo 'an extracted APK-capable OpenWrt SDK is required' >&2
     exit 2

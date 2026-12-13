@@ -1,46 +1,59 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Check the zapret2 fw4 include with the real nft inside a minimal fw4 table.
-# Needs nft and privileges to run a dry-run transaction (sudo on the CI runner).
+# Check rules.nft with the real nft: syntax, idempotent loading, empty WAN set
+# and that a broken file fails validation. Needs nft and, for the load tests,
+# network namespaces (sudo on the CI runner).
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 files="$repo/openwrt/zapret2/files"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-nft=(nft)
+priv=()
 if [[ $EUID != 0 ]]; then
-    nft=(sudo nft)
+    priv=(sudo)
 fi
 
-mkdir "$work/etc"
-cp "$files/rules.nft" "$work/etc/rules.nft"
-# Same shape as fw4: defines first, then the table-post includes at the end.
-wrapper() {
-    cat <<WRAPPER
-define wan_devices = { "wan0" }
-define lan_devices = { "br-lan" }
-table inet fw4 {
-	chain forward {
-		type filter hook forward priority filter; policy drop;
-	}
-	include "$1"
-}
-WRAPPER
-}
-sed "s|/etc/zapret2/|$work/etc/|" "$files/zapret2.nft" > "$work/include.nft"
-wrapper "$work/include.nft" > "$work/ruleset.nft"
-"${nft[@]}" -c -f "$work/ruleset.nft"
+# The file stands alone: it never needs fw4 or any define.
+"${priv[@]}" nft -c -f "$files/rules.nft"
 
-# A broken rules file must fail the check, and a missing one must not.
-cp "$work/etc/rules.nft" "$work/good.nft"
-echo 'this is not nft' >> "$work/etc/rules.nft"
-if "${nft[@]}" -c -f "$work/ruleset.nft" 2>/dev/null; then
-    echo 'a broken rules.nft passed the check' >&2
+cp "$files/rules.nft" "$work/broken.nft"
+echo 'this is not nft' >> "$work/broken.nft"
+if "${priv[@]}" nft -c -f "$work/broken.nft" 2>/dev/null; then
+    echo 'a broken rules.nft passed validation' >&2
     exit 1
 fi
-rm "$work/etc/rules.nft"
-"${nft[@]}" -c -f "$work/ruleset.nft"
+if "${priv[@]}" nft -c -f "$work/missing.nft" 2>/dev/null; then
+    echo 'a missing rules file passed validation' >&2
+    exit 1
+fi
 
-# The shipped stub must be only the glob include.
-grep -qxF 'include "/etc/zapret2/*.nft"' "$files/zapret2.nft"
+# Load into a private network namespace: twice (idempotent), with an empty WAN
+# set, then fill it the way the init script does, and check the other tables.
+cat > "$work/load.sh" <<'LOAD'
+set -eu
+files=$1 zbin=$2
+nft add table inet fw4
+nft -f "$files/rules.nft"
+nft -f "$files/rules.nft"
+[ -z "$(nft list set inet zapret2 zapret2_wan_ifs | grep elements)" ]
+mkdir -p "$zbin"
+cat > "$zbin"/fw4 <<'FW4'
+#!/bin/sh
+printf 'wan0\npppoe-wan\n'
+FW4
+chmod +x "$zbin"/fw4
+PATH=$zbin:$PATH sh "$files/zapret2-wan-ifs"
+nft list set inet zapret2 zapret2_wan_ifs | grep -q '"wan0"'
+nft list set inet zapret2 zapret2_wan_ifs | grep -q '"pppoe-wan"'
+nft list ruleset | grep -q 'queue flags bypass to 200'
+# Deleting our table leaves other tables alone.
+nft delete table inet zapret2
+nft list table inet fw4 >/dev/null
+if nft list table inet zapret2 2>/dev/null; then exit 1; fi
+LOAD
+if ! "${priv[@]}" unshare -n true 2>/dev/null; then
+    echo 'network namespaces unavailable; skipping load tests' >&2
+    exit 0
+fi
+"${priv[@]}" unshare -n sh "$work/load.sh" "$files" "$work/zbin"

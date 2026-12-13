@@ -273,10 +273,10 @@ single uplink.
 
 `zapret2` packages the prebuilt static `nfqws2` from a pinned
 [bol-van/zapret2](https://github.com/bol-van/zapret2) release, its three Lua
-libraries and a procd service. It needs `firewall4`, `kmod-nft-queue` and
-`kmod-nft-core`, and is independent of `spoofskipper`. Install it with
-`apk add zapret2`. The service is enabled and started on installation, and
-the package reloads the firewall so its rules load.
+libraries and a procd service. It needs `firewall4` (for the `nft` tool and the
+name of the WAN devices), `kmod-nft-queue` and `kmod-nft-core`, and is
+independent of `spoofskipper`. Install it with `apk add zapret2`; the service is
+enabled and started on installation.
 
 The default strategy covers call traffic only: UDP to Discord voice, STUN and
 FaceTime ports leaving the `wan` zone. nfqws2 sees the first packets of each
@@ -287,56 +287,74 @@ reaches it.
 | Purpose | Path |
 | --- | --- |
 | nfqws2 arguments (conffile) | `/etc/zapret2/nfqws2.conf` |
-| fw4 rules (conffile) | `/etc/zapret2/rules.nft` |
-| fw4 include stub | `/usr/share/nftables.d/table-post/20-zapret2.nft` |
+| nft table definition (conffile) | `/etc/zapret2/rules.nft` |
+| WAN set helper, iface hotplug | `/usr/libexec/zapret2-wan-ifs`, `/etc/hotplug.d/iface/95-zapret2` |
 | Lua libraries, fake payload | `/usr/share/zapret2/lua/`, `/usr/share/zapret2/files/` |
 | Upstream license | `/usr/share/licenses/zapret2/LICENSE` |
 
 Both `/etc/zapret2` files are conffiles and `/etc/zapret2/` is kept across
 sysupgrade. There is no UCI config.
 
+**Own table, no fw4 include.** The rules live in `table inet zapret2`, defined
+completely by `rules.nft`. Nothing is added to fw4's table or include
+directories, so a mistake in the rules cannot affect the firewall: fw4 loads,
+reloads and restarts as before and leaves this table alone (only `fw4 flush`,
+which clears the whole ruleset, removes it; run `service zapret2 reload`
+afterwards). The package never reloads fw4.
+
 **Strategy.** `nfqws2.conf` holds one argument per line; blank lines and lines
-starting with `#` are ignored. The init script adds `--user=daemon`,
-`--fwmark=0x40000000` and `--lua-init` for `zapret-lib`, `zapret-antidpi` and
-`zapret-auto`, so the file only needs the strategy. After editing it:
+starting with `#` are ignored. Everything else is passed as one argument exactly
+as written, so quotes and a trailing `# ...` are taken literally. The init
+script adds `--user=daemon`, `--fwmark=0x40000000` and `--lua-init` for
+`zapret-lib`, `zapret-antidpi` and `zapret-auto`, so the file only needs the
+strategy. After editing it:
 
 ```sh
 service zapret2 restart
 ```
 
-**Ports and queueing.** `rules.nft` is included by fw4 inside `table inet fw4`
-(through the `table-post` include directory, which fw4 places at the end of the
-table, after its `define <zone>_devices` lines). It uses fw4's `$wan_devices`.
-The `zapret2_call_ports` set lists the UDP ports, and STUN is also recognised by
-its magic cookie. Matching packets of the first five of a flow (conntrack
-original direction) are queued to nfqueue 200. After editing:
+**Ports and queueing.** Edit `rules.nft` and apply it with
+`service zapret2 reload`. The `zapret2_call_ports` set lists the UDP ports, and
+STUN is also recognised by its magic cookie. Packets among the first five of a
+flow in the original direction (so replies to WAN-initiated flows such as port
+forwards are not queued) are queued to nfqueue 200 after NAT. nfqws2 marks the
+packets it generates with `0x40000000`; they skip the queue and conntrack
+(`notrack` at output priority -401), which would otherwise mark them invalid.
 
-```sh
-fw4 reload
-```
+`zapret2_wan_ifs` names the egress interfaces. The init script fills it from
+`fw4 -q zone wan` after loading the table, and the iface hotplug script
+refreshes only its elements on `ifup` and `ifdown` (never the table), once
+immediately and once a few seconds later because fw4 reloads for the same
+event. A missing or empty `wan` zone is logged as a warning and leaves the set
+empty, so nothing matches and nothing is queued.
 
-The stub is `include "/etc/zapret2/*.nft"`; a glob without matches is not an
-error, so removing `rules.nft` cannot break the firewall load. A syntax error in
-it does, like any fw4 include: `fw4 reload` refuses it and keeps the running
-ruleset, but a boot with a broken file leaves fw4 not loaded. Run `fw4 check`
-after editing. Zone `wan` must exist and have devices.
+**Validation and fail-open.** `start` and `reload` first run
+`nft -c -f /etc/zapret2/rules.nft`. A file that fails validation is logged
+(`logread -e zapret2`, `daemon.err`) and not loaded; `reload` then returns an
+error and keeps the table already loaded, and `start` still starts nfqws2 with
+no table, so nothing is queued. The queue rule uses `bypass`: if nfqws2 is not
+running or has crashed, packets continue as if the rule did not exist, and
+procd respawns it. `stop` deletes the table, as does removing the package.
+`start`, `stop`, `restart` and `reload` can be repeated safely.
 
-**IPv6 is rejected.** The rules answer IPv6 call traffic to the WAN (the same
-ports, and STUN by magic cookie) with ICMPv6 `admin-prohibited` in the forward
-chain, so clients fall back to IPv4 where the desync applies; the explicit
-error makes ICE switch at once. Other IPv6 traffic is untouched. Delete the
-`zapret2_v6_reject` chain from `rules.nft` to allow IPv6 calls.
+**IPv6 calls are rejected.** The table answers forwarded IPv6 call traffic to
+the WAN (the ports in `zapret2_v6_ports`, and STUN by magic cookie) with ICMPv6
+`admin-prohibited`, so clients fall back to IPv4 where the desync applies; the
+explicit error makes ICE switch at once. The IPv6 port list leaves out
+590-1400, which would also block DNS-over-QUIC (853), OpenVPN (1194) and
+similar; IPv4 queueing still uses the full `zapret2_call_ports`. Delete the
+`v6_reject` chain to allow IPv6 calls.
 
-**Fail-open.** The queue rule uses `bypass`: if nfqws2 is not running or has
-crashed, packets continue as if the rule did not exist. procd respawns nfqws2.
-Stopping the service does not remove the firewall rules.
-
-**Upstream pin.** `openwrt/zapret2/upstream.env` holds the release tag and the
-SHA-256 of its release tarball; the build fails on a mismatch, and the package
-version is that tag with the feed's major version as the revision (for example
-`1.0.8-r35`). Renovate proposes new tags but cannot compute the checksum, so
-its PR fails until you run `bash openwrt/zapret2/pin.sh vX.Y.Z`, commit
-`upstream.env` and bump `VERSION_ENGINE` in `.env`.
+**Upstream pin and versions.** `openwrt/zapret2/upstream.env` holds the release
+tag and the SHA-256 of its release tarball; the build fails on a mismatch. The
+package version is that tag with the feed's major version as the revision (for
+example `1.0.8-r35`). Renovate updates the tag and digest together. To pin by
+hand, run `bash openwrt/zapret2/pin.sh vX.Y.Z`, which also checks the checksum
+against GitHub's digest for the asset, then bump `VERSION_ENGINE`. The build
+requires the feed version to be `X.0.0` (a different minor or patch would
+republish the same zapret2 file name with other contents). Pin only newer
+upstream releases: an older tag gives a lower APK version that apk will not
+install over the current one.
 
 ## Building
 

@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fill the zapret2_wan_ifs set from fw4's "wan" zone in one transaction. Only
+# the set changes. An empty zone leaves it empty: nothing is queued.
+# usage: zapret2-wan-ifs [-q]   (-q: no warning for an empty zone)
+
+elements=
+for dev in $(fw4 -q zone wan 2>/dev/null); do
+	case $dev in
+	'' | *[!A-Za-z0-9_.:@-]*)
+		logger -t zapret2 -p daemon.warn "ignoring wan device name '$dev'"
+		continue
+		;;
+	esac
+	elements="${elements:+$elements, }\"$dev\""
+done
+
+{
+	echo 'flush set inet zapret2 zapret2_wan_ifs'
+	[ -z "$elements" ] || echo "add element inet zapret2 zapret2_wan_ifs { $elements }"
+} | nft -f - || {
+	logger -t zapret2 -p daemon.err "could not update zapret2_wan_ifs"
+	exit 1
+}
+if [ -z "$elements" ] && [ "$1" != -q ]; then
+	logger -t zapret2 -p daemon.warn "fw4 zone wan has no devices; no call traffic will be queued"
+fi
+exit 0

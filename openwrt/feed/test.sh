@@ -71,6 +71,10 @@ cmp "$repo/openwrt/zapret2/files/quic_initial_dbankcloud_ru.bin" "$z/usr/share/z
 cmp "$repo/openwrt/zapret2/files/zapret2.init" "$z/etc/init.d/zapret2"
 cmp "$repo/openwrt/zapret2/files/nfqws2.conf" "$z/etc/zapret2/nfqws2.conf"
 cmp "$repo/openwrt/zapret2/files/rules.nft" "$z/etc/zapret2/rules.nft"
-cmp "$repo/openwrt/zapret2/files/zapret2.nft" "$z/usr/share/nftables.d/table-post/20-zapret2.nft"
+cmp "$repo/openwrt/zapret2/files/zapret2-wan-ifs" "$z/usr/libexec/zapret2-wan-ifs"
+cmp "$repo/openwrt/zapret2/files/zapret2.hotplug" "$z/etc/hotplug.d/iface/95-zapret2"
+test -x "$z/usr/libexec/zapret2-wan-ifs"
+# The package must stay out of fw4's include directories.
+test ! -e "$z/usr/share/nftables.d"
 cmp "$repo/openwrt/zapret2/files/zapret2.keep" "$z/lib/upgrade/keep.d/zapret2"
 test -x "$z/usr/bin/nfqws2" && test -x "$z/etc/init.d/zapret2"

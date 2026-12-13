@@ -8,13 +8,41 @@ START=90 STOP=10 USE_PROCD=1
 PROG=/usr/bin/nfqws2
 LUA_DIR=/usr/share/zapret2/lua
 CONFIG_FILE=/etc/zapret2/nfqws2.conf
+RULES_FILE=/etc/zapret2/rules.nft
+WAN_IFS=/usr/libexec/zapret2-wan-ifs
 # Stock OpenWrt account. The static binary reads /etc/passwd itself.
 RUN_USER=daemon
 FWMARK=0x40000000
 
+log_err() {
+	logger -t zapret2 -p daemon.err "$*"
+}
+
+# Validate, then load the table (idempotent: the file recreates it), then fill
+# the WAN interface set. A rejected file is never loaded; an already loaded
+# table stays as it is. Nothing here touches fw4.
+load_rules() {
+	if ! nft_out=$(nft -c -f "$RULES_FILE" 2>&1); then
+		log_err "$RULES_FILE failed validation, rules not loaded: $(printf '%s' "$nft_out" | tr '\n' ' ')"
+		return 1
+	fi
+	if ! nft_out=$(nft -f "$RULES_FILE" 2>&1); then
+		log_err "loading $RULES_FILE failed: $(printf '%s' "$nft_out" | tr '\n' ' ')"
+		return 1
+	fi
+	"$WAN_IFS"
+}
+
+delete_rules() {
+	nft delete table inet zapret2 >/dev/null 2>&1 || :
+}
+
 start_service() {
+	# Without rules nothing is queued, so nfqws2 still starts.
+	load_rules || :
+
 	if [ ! -r "$CONFIG_FILE" ]; then
-		logger -t zapret2 -p daemon.err "$CONFIG_FILE is missing; not starting nfqws2"
+		log_err "$CONFIG_FILE is missing; not starting nfqws2"
 		return 1
 	fi
 
@@ -24,7 +52,8 @@ start_service() {
 		"--lua-init=@$LUA_DIR/zapret-antidpi.lua" \
 		"--lua-init=@$LUA_DIR/zapret-auto.lua"
 	# One argument per line. Blank lines and lines starting with # are skipped;
-	# surrounding whitespace and a trailing CR are removed.
+	# surrounding whitespace and a trailing CR are removed. Nothing else is
+	# interpreted: quotes and trailing comments stay in the argument.
 	while IFS= read -r line || [ -n "$line" ]; do
 		line=${line%"$(printf '\r')"}
 		line=${line#"${line%%[![:space:]]*}"}
@@ -34,10 +63,21 @@ start_service() {
 		esac
 		procd_append_param command "$line"
 	done < "$CONFIG_FILE"
-	# Restart when the configuration or the binary changes on reload/upgrade.
-	procd_set_param file "$CONFIG_FILE"
+	# Restart when the configuration, the binary or a Lua library changes, for
+	# example when an upgrade replaces them.
+	procd_set_param file "$CONFIG_FILE" "$PROG" \
+		"$LUA_DIR/zapret-lib.lua" "$LUA_DIR/zapret-antidpi.lua" "$LUA_DIR/zapret-auto.lua"
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_set_param respawn 3600 5 5
 	procd_close_instance
+}
+
+stop_service() {
+	delete_rules
+}
+
+# Only the rules; nfqws2.conf changes need restart.
+reload_service() {
+	load_rules
 }

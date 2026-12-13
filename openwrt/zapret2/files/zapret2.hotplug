@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Refresh only the WAN interface set; the table is never reloaded from here.
+
+case "$ACTION" in
+ifup | ifdown) ;;
+*) exit 0 ;;
+esac
+# No table, nothing to refresh (service stopped or never started).
+nft list set inet zapret2 zapret2_wan_ifs >/dev/null 2>&1 || exit 0
+"${ZAPRET2_WAN_IFS:-/usr/libexec/zapret2-wan-ifs}" -q
+# fw4 may reload for the same event after this script and change the zone's
+# devices. Refresh once more shortly after, one background job at a time.
+if mkdir "${ZAPRET2_HOTPLUG_LOCK:-/var/run/zapret2-hotplug.lock}" 2>/dev/null; then
+	(
+		sleep "${ZAPRET2_HOTPLUG_DELAY:-5}"
+		"${ZAPRET2_WAN_IFS:-/usr/libexec/zapret2-wan-ifs}" -q
+		rmdir "${ZAPRET2_HOTPLUG_LOCK:-/var/run/zapret2-hotplug.lock}"
+	) >/dev/null 2>&1 &
+fi
+exit 0
