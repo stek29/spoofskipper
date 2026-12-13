@@ -44,7 +44,8 @@ still be empty, and native definitions can explicitly set `require_nonempty`.
 HTTP 304 is accepted only for a validated representation requested conditionally.
 Explicit empty `rule_set` lists on query-type-only DNS rules are rejected because
 they would otherwise match every name, including inside logical rules.
-Intentional direct and zapret DNS precedence remains unchanged.
+Intentional precedence of earlier real-record DNS rules (such as the IPv6-only
+group) over FakeIP remains unchanged.
 
 The manager passes a prepared configuration in memory to validation, startup
 and hot updates. Each core receives its own typed options; it does not reread
