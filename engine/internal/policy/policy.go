@@ -37,6 +37,16 @@ type challenge struct {
 type Policy struct {
 	choices map[string]selection
 	pending map[string]challenge
+	scratch *poolScratch
+}
+
+// poolScratch is Decide's reusable pool storage; nothing in it outlives a call.
+type poolScratch struct {
+	memberSet         map[string]bool
+	providerTier      map[string]int
+	tier              map[Key]int
+	members, filtered []Key
+	available         []Key
 }
 
 func New() *Policy {
@@ -58,7 +68,10 @@ func (p *Policy) Observe(selector, tag string, now time.Time) {
 
 func (p *Policy) Decide(selector, current string, candidates map[Key]Candidate, samples map[Key]*Sample, now time.Time, config settings.Settings, members []string) Decision {
 	p.Observe(selector, current, now)
-	pool := newPool(selector, current, candidates, samples, now, config, members)
+	if p.scratch == nil {
+		p.scratch = &poolScratch{}
+	}
+	pool := newPool(selector, current, candidates, samples, now, config, members, p.scratch)
 	if len(pool.unresolved) > 0 {
 		return Decision{Reason: "priority_health_unknown", Tests: pool.gateTests(pool.unresolved)}
 	}
@@ -72,7 +85,7 @@ func (p *Policy) Decide(selector, current string, candidates map[Key]Candidate, 
 		return Decision{Reason: "health_unknown", Tests: tests}
 	}
 	if failed || pool.active == nil {
-		best := pool.best(available, time.Duration(math.MaxInt64))
+		best, _, _ := pool.best(available, time.Duration(math.MaxInt64))
 		if failed {
 			since := pool.samples[*pool.active].FailedAt
 			if pool.samples[best].ThresholdAt.Before(since) {
@@ -87,15 +100,15 @@ func (p *Policy) Decide(selector, current string, candidates map[Key]Candidate, 
 
 func (p *Policy) elective(selector string, pool pool, available []Key) Decision {
 	active := *pool.active
-	best := pool.best(available, settings.ScoreMaxAge)
+	best, challenger, scored := pool.best(available, settings.ScoreMaxAge)
 	if best == active {
 		delete(p.pending, selector)
 		return Decision{Reason: "current_best"}
 	}
 	priorityReturn := pool.tier != nil && pool.tier[best] < pool.tier[active]
 	incumbent, incumbentScored := pool.value(active, settings.ActiveScoreMaxAge)
+	// best is not active, so best ranked it by its ScoreMaxAge score.
 	if !priorityReturn {
-		challenger, scored := pool.value(best, settings.ScoreMaxAge)
 		if !scored || incumbentScored && challenger < incumbent*settings.Margin {
 			delete(p.pending, selector)
 			return Decision{Reason: "margin_or_performance_unknown"}
@@ -136,24 +149,31 @@ type pool struct {
 	active              *Key
 	members, unresolved []Key
 	tier                map[Key]int
+	scratch             *poolScratch
 }
 
-func newPool(selector, current string, candidates map[Key]Candidate, samples map[Key]*Sample, now time.Time, config settings.Settings, members []string) pool {
-	p := pool{selector: selector, candidates: candidates, samples: samples, now: now, config: config}
+// newPool builds the membership, health and tier pool. A non-nil scratch lends
+// its storage, which stays valid until the next newPool with the same scratch.
+func newPool(selector, current string, candidates map[Key]Candidate, samples map[Key]*Sample, now time.Time, config settings.Settings, members []string, scratch *poolScratch) pool {
+	if scratch == nil {
+		scratch = &poolScratch{}
+	}
+	p := pool{selector: selector, candidates: candidates, samples: samples, now: now, config: config, scratch: scratch}
 	tiers, hasTiers := config.SelectorPriorities[selector]
-	providerTier := map[string]int{}
+	providerTier := resetMap(&scratch.providerTier)
 	if hasTiers {
-		p.tier = map[Key]int{}
+		p.tier = resetMap(&scratch.tier)
 		for index, providers := range tiers {
 			for _, provider := range providers {
 				providerTier[provider] = index
 			}
 		}
 	}
-	memberSet := make(map[string]bool, len(members))
+	memberSet := resetMap(&scratch.memberSet)
 	for _, member := range members {
 		memberSet[member] = true
 	}
+	p.members = scratch.members[:0]
 	for key, candidate := range candidates {
 		if !memberSet[key.Tag] {
 			continue
@@ -171,14 +191,16 @@ func newPool(selector, current string, candidates map[Key]Candidate, samples map
 			p.active = &active
 		}
 	}
+	scratch.members = p.members
 	slices.SortFunc(p.members, compareKeys)
 	if !hasTiers {
 		return p
 	}
 	allowed := p.members
 	p.members = nil
+	working := scratch.filtered[:0]
 	for index := range tiers {
-		var working, unresolved []Key
+		var unresolved []Key
 		for _, key := range allowed {
 			switch {
 			case p.tier[key] != index:
@@ -197,7 +219,18 @@ func newPool(selector, current string, candidates map[Key]Candidate, samples map
 			break
 		}
 	}
+	scratch.filtered = working
 	return p
+}
+
+// resetMap empties *m for reuse, allocating it on first use.
+func resetMap[K comparable, V any](m *map[K]V) map[K]V {
+	if *m == nil {
+		*m = map[K]V{}
+	} else {
+		clear(*m)
+	}
+	return *m
 }
 
 func compareKeys(a, b Key) int {
@@ -220,12 +253,13 @@ func (p pool) healthy(key Key) bool {
 }
 
 func (p pool) available() []Key {
-	var available []Key
+	available := p.scratch.available[:0]
 	for _, key := range p.members {
 		if p.healthy(key) {
 			available = append(available, key)
 		}
 	}
+	p.scratch.available = available
 	return available
 }
 
@@ -245,7 +279,8 @@ func (p pool) value(key Key, maxAge time.Duration) (float64, bool) {
 	return Score(p.samples[key], weight, p.now, maxAge, p.config.RateCapMbps)
 }
 
-func (p pool) best(keys []Key, maxAge time.Duration) Key {
+// best returns the top-ranked key with the score it was ranked by.
+func (p pool) best(keys []Key, maxAge time.Duration) (Key, float64, bool) {
 	type rank struct {
 		value, latency float64
 		scored         bool
@@ -271,5 +306,5 @@ func (p pool) best(keys []Key, maxAge time.Duration) Key {
 		}
 		best, bestRank = key, r
 	}
-	return best
+	return best, bestRank.value, bestRank.scored
 }

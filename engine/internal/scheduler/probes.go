@@ -117,7 +117,8 @@ func (s *Scheduler) schedule(now time.Time, requested map[policy.Key]measure.Kin
 		active[leaf] = true
 	}
 	shortlisted, rotating := s.standbys(now, active)
-	order := slices.Clone(s.order)
+	order := append(s.scheduleOrder[:0], s.order...)
+	s.scheduleOrder = order
 	slices.SortStableFunc(order, func(a, b policy.Key) int {
 		if x, y := requested[a] != "", requested[b] != ""; x != y {
 			if x {
@@ -239,43 +240,67 @@ func (s *Scheduler) nextTest(sample *policy.Sample, now time.Time, active, short
 
 func (s *Scheduler) standbys(now time.Time, active map[string]bool) (shortlisted, rotating map[policy.Key]bool) {
 	shortlisted, rotating = map[policy.Key]bool{}, map[policy.Key]bool{}
-	groups := map[string][]policy.Key{}
+	// The per-provider buffers are reused across ticks; each candidate is scored once.
+	if s.standbyGroups == nil {
+		s.standbyGroups = map[string][]rankedKey{}
+	}
+	groups := s.standbyGroups
+	for provider, keys := range groups {
+		groups[provider] = keys[:0]
+	}
 	for _, key := range s.order {
 		if s.paths[key] != "" && s.samples[key].Health == policy.Healthy && !active[key.Tag] {
 			provider := s.candidates[key].Provider
-			groups[provider] = append(groups[provider], key)
+			value, scored := s.score(key, now, settings.ScoreMaxAge)
+			groups[provider] = append(groups[provider], rankedKey{key, standbyRank{value, s.samples[key].LatencyOrInf(), scored}})
 		}
 	}
 	for provider, keys := range groups {
-		slices.SortStableFunc(keys, func(a, b policy.Key) int {
-			va, oka := s.score(a, now, settings.ScoreMaxAge)
-			vb, okb := s.score(b, now, settings.ScoreMaxAge)
-			switch {
-			case oka && !okb:
-				return -1
-			case !oka && okb:
-				return 1
-			case va != vb:
-				return cmp.Compare(vb, va)
-			default:
-				return cmp.Compare(s.samples[a].LatencyOrInf(), s.samples[b].LatencyOrInf())
-			}
-		})
+		if len(keys) == 0 {
+			delete(groups, provider)
+			continue
+		}
+		slices.SortStableFunc(keys, func(a, b rankedKey) int { return compareStandby(a.standbyRank, b.standbyRank) })
 		count := max(0, min(len(keys), s.cfg.ShortlistFor(provider)))
-		for _, key := range keys[:count] {
-			shortlisted[key] = true
+		for _, entry := range keys[:count] {
+			shortlisted[entry.key] = true
 		}
 		if count < len(keys) && due(now, s.rotation[provider], s.cfg.RotationFor(provider)) {
-			key := slices.MinFunc(keys[count:], func(a, b policy.Key) int {
-				if order := s.samples[a].Last[measure.Throughput].Compare(s.samples[b].Last[measure.Throughput]); order != 0 {
+			entry := slices.MinFunc(keys[count:], func(a, b rankedKey) int {
+				if order := s.samples[a.key].Last[measure.Throughput].Compare(s.samples[b.key].Last[measure.Throughput]); order != 0 {
 					return order
 				}
-				return cmp.Compare(s.samples[a].LatencyOrInf(), s.samples[b].LatencyOrInf())
+				return cmp.Compare(a.latency, b.latency)
 			})
-			rotating[key] = true
+			rotating[entry.key] = true
 		}
 	}
 	return shortlisted, rotating
+}
+
+type rankedKey struct {
+	key policy.Key
+	standbyRank
+}
+
+// standbyRank is a candidate's standby ordering input, computed once per tick.
+type standbyRank struct {
+	value, latency float64
+	scored         bool
+}
+
+// compareStandby orders scored candidates first, then by higher score, then lower latency.
+func compareStandby(a, b standbyRank) int {
+	switch {
+	case a.scored && !b.scored:
+		return -1
+	case !a.scored && b.scored:
+		return 1
+	case a.value != b.value:
+		return cmp.Compare(b.value, a.value)
+	default:
+		return cmp.Compare(a.latency, b.latency)
+	}
 }
 
 func (s *Scheduler) score(key policy.Key, now time.Time, maxAge time.Duration) (float64, bool) {
