@@ -1,0 +1,108 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Consumed by /etc/rc.common when it sources this file.
+# shellcheck disable=SC2034
+START=90 STOP=10 USE_PROCD=1
+
+PROG=/usr/bin/nfqws2
+LUA_DIR=/usr/share/zapret2/lua
+CONFIG_FILE=/etc/zapret2/nfqws2.conf
+RULES_FILE=/etc/zapret2/rules.nft
+WAN_IFS=/usr/libexec/zapret2-wan-ifs
+# Stock OpenWrt account. The static binary reads /etc/passwd itself.
+RUN_USER=daemon
+FWMARK=0x40000000
+
+log_err() {
+	logger -t zapret2 -p daemon.err "$*"
+}
+
+# rules.nft is only the table body, wrapped so the table is recreated. nft takes
+# the included text as part of the table block, but unbalanced braces could close
+# that block and run top-level commands. The guard rejects any line that starts
+# (or follows `}` or `;`) with a top-level command keyword, which stops that
+# accident, including a multi-line escape. It is not a sandbox for deliberate
+# edits. Nothing here touches fw4.
+rules_guard() {
+	if grep -Eiq '(^|[};])[[:space:]]*(table|flush|delete|add|insert|replace|create|reset|destroy|include|list|define|monitor|export|import|describe|rename)([[:space:]]|$)' "$RULES_FILE" 2>/dev/null; then
+		log_err "$RULES_FILE has a top-level command (table, flush, delete, ...); only set and chain definitions are allowed, rules not loaded"
+		return 1
+	fi
+}
+
+rules_script() {
+	printf 'table inet zapret2\ndelete table inet zapret2\ntable inet zapret2 {\ninclude "%s"\n}\n' "$RULES_FILE"
+}
+
+# Validate, then load (idempotent), then fill the WAN interface set. A rejected
+# file is never loaded; an already loaded table stays as it is.
+load_rules() {
+	rules_guard || return 1
+	if ! nft_out=$(rules_script | nft -c -f - 2>&1); then
+		log_err "$RULES_FILE failed validation, rules not loaded: $(printf '%s' "$nft_out" | tr '\n' ' ')"
+		return 1
+	fi
+	if ! nft_out=$(rules_script | nft -f - 2>&1); then
+		log_err "loading $RULES_FILE failed: $(printf '%s' "$nft_out" | tr '\n' ' ')"
+		return 1
+	fi
+	"$WAN_IFS"
+}
+
+delete_rules() {
+	nft delete table inet zapret2 >/dev/null 2>&1 || :
+}
+
+start_service() {
+	# An upgrade calls start; do not bring up a service that was disabled.
+	# A running one is left to procd: returning without an instance would stop it.
+	[ "${PKG_UPGRADE:-}" = 1 ] && ! enabled && ! running && return 0
+
+	# Check first so a missing file leaves no table behind.
+	if [ ! -r "$CONFIG_FILE" ]; then
+		log_err "$CONFIG_FILE is missing; not starting nfqws2"
+		return 1
+	fi
+	# Without rules nothing is queued, so nfqws2 still starts.
+	load_rules || :
+
+	procd_open_instance
+	procd_set_param command "$PROG" "--user=$RUN_USER" "--fwmark=$FWMARK" \
+		"--lua-init=@$LUA_DIR/zapret-lib.lua" \
+		"--lua-init=@$LUA_DIR/zapret-antidpi.lua" \
+		"--lua-init=@$LUA_DIR/zapret-auto.lua"
+	# One argument per line. Blank lines and lines starting with # are skipped;
+	# surrounding whitespace and a trailing CR are removed. Nothing else is
+	# interpreted: quotes and trailing comments stay in the argument.
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=${line%"$(printf '\r')"}
+		line=${line#"${line%%[![:space:]]*}"}
+		line=${line%"${line##*[![:space:]]}"}
+		case $line in
+		'' | '#'*) continue ;;
+		esac
+		procd_append_param command "$line"
+	done < "$CONFIG_FILE"
+	# Restart when the configuration, the binary or a Lua library changes, for
+	# example when an upgrade replaces them.
+	procd_set_param file "$CONFIG_FILE" "$PROG" \
+		"$LUA_DIR/zapret-lib.lua" "$LUA_DIR/zapret-antidpi.lua" "$LUA_DIR/zapret-auto.lua"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param respawn 3600 5 5
+	procd_close_instance
+}
+
+stop_service() {
+	delete_rules
+}
+
+# Only the rules; nfqws2.conf changes need restart.
+reload_service() {
+	if ! running; then
+		log_err "reload ignored: zapret2 is not running"
+		return 1
+	fi
+	load_rules
+}

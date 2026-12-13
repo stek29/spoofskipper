@@ -16,13 +16,18 @@ cp "$public" "$work/keys/spoofskipper.pem"
 openssl pkey -in "$private" -pubout -out "$work/derived.pem"
 cmp "$work/derived.pem" "$public"
 
-for name in spoofskipper spoofskipper-nowarp spoofskipper-ui; do
-    file="$name-$version-r1.apk"
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+zapret2_tag=$(sed -nE 's/^ZAPRET2_TAG=v([0-9]+(\.[0-9]+)+)$/\1/p' "$repo/openwrt/zapret2/upstream.env")
+[[ -n $zapret2_tag ]]
+for name in spoofskipper spoofskipper-nowarp spoofskipper-ui zapret2; do
+    pkgversion="$version-r1"
+    [[ $name != zapret2 ]] || pkgversion="$zapret2_tag-r${version%%.*}"
+    file="$name-$pkgversion.apk"
     arch=aarch64_cortex-a53
     [[ $name != spoofskipper-ui ]] || arch=noarch
     cp "$input/$file" "$release/$file"
     "$apk" adbdump --format json "$release/$file" > "$work/package.json"
-    jq -e --arg name "$name" --arg version "$version-r1" --arg arch "$arch" \
+    jq -e --arg name "$name" --arg version "$pkgversion" --arg arch "$arch" \
         '.info | .name == $name and .version == $version and .arch == $arch' "$work/package.json" >/dev/null
     # The SDK's mkpkg produces unsigned files. Only this first-signature
     # operation accepts them; verify the complete signed payload before indexing.

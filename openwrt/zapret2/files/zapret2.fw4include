@@ -1,0 +1,15 @@
+# shellcheck shell=sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# fw4 script include, sourced by fw4 after every start and reload while it holds
+# /var/run/fw4.lock: never call fw4 from here (it would wait for that lock until
+# the include times out). Keeps our table in step with the firewall: restores it
+# after `firewall stop` + `start`, and refreshes the WAN set after zone changes.
+# Does nothing unless the zapret2 service is running.
+
+if /etc/init.d/zapret2 running >/dev/null 2>&1; then
+	if nft list table inet zapret2 >/dev/null 2>&1; then
+		/usr/libexec/zapret2-wan-ifs -q
+	else
+		/etc/init.d/zapret2 reload
+	fi || logger -t zapret2 -p daemon.err "refresh after firewall load failed"
+fi

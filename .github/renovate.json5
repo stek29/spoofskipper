@@ -40,6 +40,19 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/^openwrt\\/zapret2\\/upstream\\.env$/"
+      ],
+      "matchStrings": [
+        "ZAPRET2_TAG=(?<currentValue>\\S+)\\nZAPRET2_SHA256=(?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "bol-van/zapret2",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "ZAPRET2_TAG={{{newValue}}}\nZAPRET2_SHA256={{{newDigest}}}"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/^zapret2/Dockerfile$/"
       ],
       "matchStrings": [
@@ -100,6 +113,14 @@
         "/^ghcr\\.io\\/stek29\\/spoofskipper\\//"
       ],
       "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "bol-van/zapret2"
+      ],
+      "prBodyNotes": [
+        "Renovate updates the tag and the tarball digest in `openwrt/zapret2/upstream.env`; the build fails on a mismatch, and `bash openwrt/zapret2/pin.sh <tag>` repairs it. After tests pass, bump `VERSION_ENGINE` in `.env` so a new package version is published."
+      ]
     },
     {
       "matchPackageNames": [

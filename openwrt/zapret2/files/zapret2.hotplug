@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Refresh only the WAN interface set; the table is never reloaded from here.
+# hotplug-call runs 20-firewall (a synchronous fw4 reload) before this script,
+# and the fw4 include also refreshes the set after every reload, so one
+# immediate refresh is enough. It does nothing while the table does not exist.
+
+case "$ACTION" in
+ifup | ifdown) exec "${ZAPRET2_WAN_IFS:-/usr/libexec/zapret2-wan-ifs}" -q ;;
+esac
+exit 0

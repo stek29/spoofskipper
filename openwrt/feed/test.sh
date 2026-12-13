@@ -7,7 +7,7 @@ repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 server=
 trap 'if [[ -n $server ]]; then kill "$server" 2>/dev/null || :; fi; rm -rf -- "$tmp"' EXIT
-mkdir "$tmp/keys" "$tmp/empty-keys" "$tmp/root" "$tmp/download" "$tmp/extracted" "$tmp/nowarp" "$tmp/ui"
+mkdir "$tmp/keys" "$tmp/empty-keys" "$tmp/root" "$tmp/download" "$tmp/extracted" "$tmp/nowarp" "$tmp/ui" "$tmp/zapret2"
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$tmp/private.pem" 2>/dev/null
 openssl pkey -in "$tmp/private.pem" -pubout -out "$tmp/keys/spoofskipper.pem"
 mkdir "$tmp/http"
@@ -38,7 +38,7 @@ if "$apk" fetch "${client[@]}" --keys-dir "$tmp/empty-keys" -o "$tmp/download" s
     exit 1
 fi
 "$apk" fetch "${client[@]}" --keys-dir "$tmp/keys" -o "$tmp/download" \
-    spoofskipper spoofskipper-nowarp spoofskipper-ui
+    spoofskipper spoofskipper-nowarp spoofskipper-ui zapret2
 for file in "$release/"*.apk; do cmp "$file" "$tmp/download/${file##*/}"; done
 engine="$tmp/download/spoofskipper-$version-r1.apk"
 "$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/extracted" "$engine"
@@ -57,3 +57,26 @@ diff <(files "$tmp/extracted") <(files "$tmp/nowarp")
     "$tmp/download/spoofskipper-ui-$version-r1.apk"
 test -s "$tmp/ui/usr/share/spoofskipper/clash-ui/index.html"
 test -s "$tmp/ui/usr/share/licenses/spoofskipper-ui/LICENSE"
+
+zapret2_tag=$(sed -nE 's/^ZAPRET2_TAG=v([0-9]+(\.[0-9]+)+)$/\1/p' "$repo/openwrt/zapret2/upstream.env")
+"$apk" extract --keys-dir "$tmp/keys" --no-chown --destination "$tmp/zapret2" \
+    "$tmp/download/zapret2-$zapret2_tag-r${version%%.*}.apk"
+z="$tmp/zapret2"
+cmp "$binaries/zapret2/nfqws2" "$z/usr/bin/nfqws2"
+for lib in zapret-lib zapret-antidpi zapret-auto; do
+    cmp "$binaries/zapret2/$lib.lua" "$z/usr/share/zapret2/lua/$lib.lua"
+done
+cmp "$binaries/zapret2/LICENSE.txt" "$z/usr/share/licenses/zapret2/LICENSE"
+cmp "$repo/openwrt/zapret2/files/quic_initial_dbankcloud_ru.bin" "$z/usr/share/zapret2/files/quic_initial_dbankcloud_ru.bin"
+cmp "$repo/openwrt/zapret2/files/zapret2.init" "$z/etc/init.d/zapret2"
+cmp "$repo/openwrt/zapret2/files/nfqws2.conf" "$z/etc/zapret2/nfqws2.conf"
+cmp "$repo/openwrt/zapret2/files/rules.nft" "$z/etc/zapret2/rules.nft"
+cmp "$repo/openwrt/zapret2/files/zapret2-wan-ifs" "$z/usr/libexec/zapret2-wan-ifs"
+cmp "$repo/openwrt/zapret2/files/zapret2.hotplug" "$z/etc/hotplug.d/iface/95-zapret2"
+cmp "$repo/openwrt/zapret2/files/zapret2.fw4include" "$z/usr/share/zapret2/fw4-include"
+cmp "$repo/openwrt/zapret2/files/zapret2.uci-defaults" "$z/etc/uci-defaults/90-zapret2"
+test -x "$z/usr/libexec/zapret2-wan-ifs" && test -x "$z/etc/uci-defaults/90-zapret2"
+# The package must stay out of fw4's include directories.
+test ! -e "$z/usr/share/nftables.d"
+cmp "$repo/openwrt/zapret2/files/zapret2.keep" "$z/lib/upgrade/keep.d/zapret2"
+test -x "$z/usr/bin/nfqws2" && test -x "$z/etc/init.d/zapret2"

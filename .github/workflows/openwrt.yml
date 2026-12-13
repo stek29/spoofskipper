@@ -58,16 +58,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential file gawk libncurses-dev python3-setuptools rsync shellcheck unzip wget zstd
+            build-essential file gawk libncurses-dev nftables python3-setuptools rsync shellcheck unzip wget zstd
       - name: Check package scripts
         if: steps.changes.outputs.run == 'true'
         run: |
           shellcheck openwrt/build.sh openwrt/test-init.sh \
             openwrt/package/files/spoofskipper.init openwrt/package/files/spoofskipper.hotplug \
             openwrt/package/files/fw4-resync
+          shellcheck openwrt/test-zapret2-init.sh openwrt/test-zapret2-rules.sh \
+            openwrt/zapret2/files/zapret2.init openwrt/zapret2/files/zapret2-wan-ifs \
+            openwrt/zapret2/files/zapret2.hotplug openwrt/zapret2/files/zapret2.fw4include \
+            openwrt/zapret2/files/zapret2.uci-defaults openwrt/zapret2/*.sh
           shellcheck openwrt/feed/*.sh
           python3 openwrt/feed/test-release.py
           bash openwrt/test-init.sh
+          bash openwrt/test-zapret2-init.sh
+          # Uses nft with sudo on the runner.
+          bash openwrt/test-zapret2-rules.sh
           python3 openwrt/test-clash-ui.py
       - name: Vet and race-test the release revision
         if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
@@ -93,6 +100,8 @@ jobs:
           fi
           [[ "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           echo "version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
+          # Checksum-pinned upstream nfqws2 and Lua libraries (openwrt/zapret2/upstream.env).
+          bash openwrt/zapret2/fetch.sh "$binary_dir/zapret2"
           make -C engine build-openwrt OUT="$binary_dir"
           make -C engine build-openwrt-nowarp OUT="$binary_dir/nowarp"
           if go version -m "$binary_dir/nowarp/spoofskipper" | grep -E 'with_wireguard|with_gvisor|sagernet/gvisor|wireguard-go'; then
@@ -111,6 +120,15 @@ jobs:
           grep -Eq '^ *arch: noarch$' "$output_dir/ui-package-metadata.txt"
           "$apk_tool" adbdump "$output_dir/spoofskipper-nowarp-$PACKAGE_VERSION-r1.apk" > "$output_dir/nowarp-package-metadata.txt"
           grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/nowarp-package-metadata.txt"
+          zapret2_tag="$(sed -nE 's/^ZAPRET2_TAG=v([0-9]+(\.[0-9]+)+)$/\1/p' openwrt/zapret2/upstream.env)"
+          [[ -n "$zapret2_tag" ]]
+          zapret2_version="$zapret2_tag-r${PACKAGE_VERSION%%.*}"
+          "$apk_tool" adbdump "$output_dir/zapret2-$zapret2_version.apk" > "$output_dir/zapret2-package-metadata.txt"
+          grep -Eq '^ *arch: aarch64_cortex-a53$' "$output_dir/zapret2-package-metadata.txt"
+          grep -Eq "^ *version: $zapret2_version$" "$output_dir/zapret2-package-metadata.txt"
+          for dependency in firewall4 kmod-nft-core kmod-nft-queue; do
+            grep -qE "^ *- $dependency(>|=|$)" "$output_dir/zapret2-package-metadata.txt"
+          done
           for metadata in package-metadata.txt nowarp-package-metadata.txt; do
             # Both variants own the same paths; a shared versioned provide keeps them exclusive.
             grep -qE "^ *- spoofskipper-engine=$PACKAGE_VERSION-r1$" "$output_dir/$metadata"
@@ -131,6 +149,7 @@ jobs:
             printf 'source_date_epoch=%s\n' "$epoch"
             printf 'sdk_url=%s\n' "$OPENWRT_SDK_URL"
             printf 'sdk_sha256=%s\n' "$OPENWRT_SDK_SHA256"
+            grep '^ZAPRET2_' openwrt/zapret2/upstream.env
             go version -m "$binary_dir/spoofskipper"
             go version -m "$binary_dir/nowarp/spoofskipper"
           } > "$output_dir/build-info.txt"
