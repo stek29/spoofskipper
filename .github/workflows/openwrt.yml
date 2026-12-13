@@ -67,7 +67,8 @@ jobs:
             openwrt/package/files/fw4-resync
           shellcheck openwrt/test-zapret2-init.sh openwrt/test-zapret2-rules.sh \
             openwrt/zapret2/files/zapret2.init openwrt/zapret2/files/zapret2-wan-ifs \
-            openwrt/zapret2/files/zapret2.hotplug openwrt/zapret2/*.sh
+            openwrt/zapret2/files/zapret2.hotplug openwrt/zapret2/files/zapret2.fw4include \
+            openwrt/zapret2/files/zapret2.uci-defaults openwrt/zapret2/*.sh
           shellcheck openwrt/feed/*.sh
           python3 openwrt/feed/test-release.py
           bash openwrt/test-init.sh

@@ -1,11 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Fill the zapret2_wan_ifs set from fw4's "wan" zone in one transaction. Only
-# the set changes. An empty zone leaves it empty: nothing is queued.
+# Fill the zapret2_wan_ifs set from the "wan" zone in fw4's state file, in one
+# transaction. Only the set changes. An empty zone leaves it empty: nothing is
+# queued. fw4 includes run while fw4 holds its lock, and `fw4 zone` would wait
+# for it, so the state file is read directly.
 # usage: zapret2-wan-ifs [-q]   (-q: no warning for an empty zone)
 
+STATE=${ZAPRET2_FW4_STATE:-/var/run/fw4.state}
+
+# No table (service stopped): nothing to update.
+nft list table inet zapret2 >/dev/null 2>&1 || exit 0
+
 elements=
-for dev in $(fw4 -q zone wan 2>/dev/null); do
+for dev in $(jsonfilter -q -i "$STATE" -e '@.zones[@.name="wan"].match_devices[*]' 2>/dev/null); do
 	case $dev in
 	'' | *[!A-Za-z0-9_.:@-]*)
 		logger -t zapret2 -p daemon.warn "ignoring wan device name '$dev'"

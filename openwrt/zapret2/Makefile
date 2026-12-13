@@ -51,13 +51,15 @@ endef
 
 define Package/zapret2/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec $(1)/etc/init.d $(1)/etc/zapret2
-	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface $(1)/etc/uci-defaults
 	$(INSTALL_DIR) $(1)/usr/share/zapret2/lua $(1)/usr/share/zapret2/files
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d $(1)/usr/share/licenses/zapret2
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/nfqws2 $(1)/usr/bin/nfqws2
 	$(INSTALL_BIN) ./files/zapret2-wan-ifs $(1)/usr/libexec/zapret2-wan-ifs
 	$(INSTALL_BIN) ./files/zapret2.init $(1)/etc/init.d/zapret2
 	$(INSTALL_DATA) ./files/zapret2.hotplug $(1)/etc/hotplug.d/iface/95-zapret2
+	$(INSTALL_BIN) ./files/zapret2.uci-defaults $(1)/etc/uci-defaults/90-zapret2
+	$(INSTALL_DATA) ./files/zapret2.fw4include $(1)/usr/share/zapret2/fw4-include
 	$(INSTALL_DATA) ./files/nfqws2.conf $(1)/etc/zapret2/nfqws2.conf
 	$(INSTALL_DATA) ./files/rules.nft $(1)/etc/zapret2/rules.nft
 	$(INSTALL_DATA) ./files/zapret2.keep $(1)/lib/upgrade/keep.d/zapret2
@@ -67,13 +69,18 @@ define Package/zapret2/install
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE.txt $(1)/usr/share/licenses/zapret2/LICENSE
 endef
 
-# No postinst: the SDK already runs default_postinst, which enables and starts
-# the service. The init script logs a rejected rules file.
-# default_prerm stops the service, which deletes the table; delete it again
-# defensively. The table is separate from fw4, so no firewall reload is needed.
+# No postinst: the SDK already runs default_postinst, which applies uci-defaults
+# (registering the fw4 script include) and enables and starts the service. The
+# init script logs a rejected rules file.
+# default_prerm stops the service, which removes the table; remove it again
+# defensively and unregister the include. The table is separate from fw4, so no
+# firewall reload is needed.
 define Package/zapret2/postrm
 #!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] || nft delete table inet zapret2 >/dev/null 2>&1 || :
+[ -n "$${IPKG_INSTROOT}" ] || {
+	nft delete table inet zapret2 >/dev/null 2>&1
+	uci -q delete firewall.zapret2 && uci -q commit firewall
+}
 exit 0
 endef
 

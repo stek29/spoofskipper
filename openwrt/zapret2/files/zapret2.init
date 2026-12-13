@@ -18,15 +18,21 @@ log_err() {
 	logger -t zapret2 -p daemon.err "$*"
 }
 
-# Validate, then load the table (idempotent: the file recreates it), then fill
-# the WAN interface set. A rejected file is never loaded; an already loaded
-# table stays as it is. Nothing here touches fw4.
+# rules.nft is only the table body. The wrapper recreates the table, so a rules
+# file cannot contain top-level statements such as `flush ruleset`: nft rejects
+# them as syntax errors. Nothing here touches fw4.
+rules_script() {
+	printf 'table inet zapret2\ndelete table inet zapret2\ntable inet zapret2 {\ninclude "%s"\n}\n' "$RULES_FILE"
+}
+
+# Validate, then load (idempotent), then fill the WAN interface set. A rejected
+# file is never loaded; an already loaded table stays as it is.
 load_rules() {
-	if ! nft_out=$(nft -c -f "$RULES_FILE" 2>&1); then
+	if ! nft_out=$(rules_script | nft -c -f - 2>&1); then
 		log_err "$RULES_FILE failed validation, rules not loaded: $(printf '%s' "$nft_out" | tr '\n' ' ')"
 		return 1
 	fi
-	if ! nft_out=$(nft -f "$RULES_FILE" 2>&1); then
+	if ! nft_out=$(rules_script | nft -f - 2>&1); then
 		log_err "loading $RULES_FILE failed: $(printf '%s' "$nft_out" | tr '\n' ' ')"
 		return 1
 	fi
@@ -38,13 +44,16 @@ delete_rules() {
 }
 
 start_service() {
-	# Without rules nothing is queued, so nfqws2 still starts.
-	load_rules || :
+	# An upgrade calls start; do not bring up a service that was disabled.
+	[ "${PKG_UPGRADE:-}" = 1 ] && ! enabled && return 0
 
+	# Check first so a missing file leaves no table behind.
 	if [ ! -r "$CONFIG_FILE" ]; then
 		log_err "$CONFIG_FILE is missing; not starting nfqws2"
 		return 1
 	fi
+	# Without rules nothing is queued, so nfqws2 still starts.
+	load_rules || :
 
 	procd_open_instance
 	procd_set_param command "$PROG" "--user=$RUN_USER" "--fwmark=$FWMARK" \
@@ -79,5 +88,9 @@ stop_service() {
 
 # Only the rules; nfqws2.conf changes need restart.
 reload_service() {
+	if ! running; then
+		log_err "reload ignored: zapret2 is not running"
+		return 1
+	fi
 	load_rules
 }

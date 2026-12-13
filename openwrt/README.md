@@ -287,20 +287,34 @@ reaches it.
 | Purpose | Path |
 | --- | --- |
 | nfqws2 arguments (conffile) | `/etc/zapret2/nfqws2.conf` |
-| nft table definition (conffile) | `/etc/zapret2/rules.nft` |
-| WAN set helper, iface hotplug | `/usr/libexec/zapret2-wan-ifs`, `/etc/hotplug.d/iface/95-zapret2` |
+| nft table body (conffile) | `/etc/zapret2/rules.nft` |
+| WAN set helper, fw4 include, iface hotplug | `/usr/libexec/zapret2-wan-ifs`, `/usr/share/zapret2/fw4-include`, `/etc/hotplug.d/iface/95-zapret2` |
 | Lua libraries, fake payload | `/usr/share/zapret2/lua/`, `/usr/share/zapret2/files/` |
 | Upstream license | `/usr/share/licenses/zapret2/LICENSE` |
 
 Both `/etc/zapret2` files are conffiles and `/etc/zapret2/` is kept across
 sysupgrade. There is no UCI config.
 
-**Own table, no fw4 include.** The rules live in `table inet zapret2`, defined
-completely by `rules.nft`. Nothing is added to fw4's table or include
-directories, so a mistake in the rules cannot affect the firewall: fw4 loads,
-reloads and restarts as before and leaves this table alone (only `fw4 flush`,
-which clears the whole ruleset, removes it; run `service zapret2 reload`
-afterwards). The package never reloads fw4.
+**Own table.** The rules live in `table inet zapret2`, separate from fw4's
+table. Nothing is added to fw4's rule templates or the `nftables.d` include
+directories, so fw4 never reads a zapret2 file and a mistake in the rules cannot
+make fw4 fail to load. `rules.nft` holds only the table body (sets and chains);
+the init script wraps it in `table inet zapret2 { include "..." }` after
+deleting the old table, so top-level statements such as `flush ruleset` or
+`delete table inet fw4` are syntax errors there and are rejected by validation.
+This stops accidents; it does not sandbox someone who deliberately edits the
+init script. `fw4 start`, `stop`, `reload` and `restart` leave the table alone.
+
+`fw4 flush` and `/etc/init.d/firewall stop` run `nft flush ruleset`-like
+cleanup and remove every table, ours included. A fw4 script include
+(`firewall.zapret2`, registered by `uci-defaults`, removed with the package)
+restores it: after every fw4 start or reload, if the service is running, the
+include recreates a missing table or refreshes the WAN set (so `firewall stop`
+followed by `start` brings the rules back, and moving a network between zones
+in LuCI is followed without an interface event). It does nothing while the
+service is stopped or disabled. The include runs while fw4 holds its lock, so it
+reads the zone devices from `/var/run/fw4.state` and never calls `fw4`; a
+failure is logged to syslog and fw4 only warns. The package never reloads fw4.
 
 **Strategy.** `nfqws2.conf` holds one argument per line; blank lines and lines
 starting with `#` are ignored. Everything else is passed as one argument exactly
@@ -321,21 +335,24 @@ forwards are not queued) are queued to nfqueue 200 after NAT. nfqws2 marks the
 packets it generates with `0x40000000`; they skip the queue and conntrack
 (`notrack` at output priority -401), which would otherwise mark them invalid.
 
-`zapret2_wan_ifs` names the egress interfaces. The init script fills it from
-`fw4 -q zone wan` after loading the table, and the iface hotplug script
-refreshes only its elements on `ifup` and `ifdown` (never the table), once
-immediately and once a few seconds later because fw4 reloads for the same
-event. A missing or empty `wan` zone is logged as a warning and leaves the set
-empty, so nothing matches and nothing is queued.
+`zapret2_wan_ifs` names the egress interfaces. The init script, the fw4
+include and the iface hotplug script fill it from the `wan` zone in fw4's state
+file; the hotplug script (`ifup`/`ifdown`) refreshes only the set, once, after
+fw4's own reload for that event, and does nothing while the table is absent.
+A missing or empty `wan` zone is logged as a warning and leaves the set empty,
+so nothing matches and nothing is queued.
 
-**Validation and fail-open.** `start` and `reload` first run
-`nft -c -f /etc/zapret2/rules.nft`. A file that fails validation is logged
+**Validation and fail-open.** `start` and `reload` first validate the wrapped
+file with `nft -c`. A file that fails validation is logged
 (`logread -e zapret2`, `daemon.err`) and not loaded; `reload` then returns an
 error and keeps the table already loaded, and `start` still starts nfqws2 with
 no table, so nothing is queued. The queue rule uses `bypass`: if nfqws2 is not
 running or has crashed, packets continue as if the rule did not exist, and
 procd respawns it. `stop` deletes the table, as does removing the package.
-`start`, `stop`, `restart` and `reload` can be repeated safely.
+`start`, `stop`, `restart` and `reload` can be repeated safely. A missing
+`nfqws2.conf` is an error before anything is loaded, `reload` while the service
+is stopped logs and fails without creating the table, and a package upgrade
+does not start a service that was disabled.
 
 **IPv6 calls are rejected.** The table answers forwarded IPv6 call traffic to
 the WAN (the ports in `zapret2_v6_ports`, and STUN by magic cookie) with ICMPv6

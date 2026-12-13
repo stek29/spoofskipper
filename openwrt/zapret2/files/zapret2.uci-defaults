@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Register the fw4 script include once. Removed again when the package is.
+uci -q get firewall.zapret2 >/dev/null && exit 0
+uci -q batch <<UCI
+set firewall.zapret2=include
+set firewall.zapret2.type=script
+set firewall.zapret2.path=/usr/share/zapret2/fw4-include
+set firewall.zapret2.fw4_compatible=1
+commit firewall
+UCI
+exit 0
