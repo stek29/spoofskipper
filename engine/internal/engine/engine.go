@@ -10,8 +10,10 @@ import (
 	"os"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 
 	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/include"
@@ -134,8 +136,10 @@ type Instance struct {
 	traffic *trafficHooks
 	pending *preparedHotUpdate
 	retired map[*retiredHotLeaves]struct{}
-	once    sync.Once
-	err     error
+	// groups caches the outbound groups between hot-update publications.
+	groups atomic.Pointer[[]adapter.OutboundGroup]
+	once   sync.Once
+	err    error
 }
 
 // Start builds and starts an instance. A failed start leaves nothing running.

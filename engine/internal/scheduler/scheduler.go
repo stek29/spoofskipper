@@ -27,6 +27,11 @@ type Core interface {
 	Select(string, string) error
 }
 
+// selectionComparer lets a core confirm unchanged selections without building a map.
+type selectionComparer interface {
+	SelectionsEqual(map[string]string) bool
+}
+
 type downloadSource interface {
 	DownloadGeneration(key policy.Key, path string) uint64
 	HasRecentDownload(key policy.Key, path string, generation uint64, since time.Time, minimum uint64) bool

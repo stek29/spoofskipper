@@ -210,7 +210,7 @@ func TestCanceledHotUpdateKeepsCurrentCore(t *testing.T) {
 	}
 }
 
-func preparedFixture(t *testing.T, ctx context.Context, raw []byte) *PreparedConfig {
+func preparedFixture(t testing.TB, ctx context.Context, raw []byte) *PreparedConfig {
 	t.Helper()
 	rendered, err := render.Decode(raw)
 	if err != nil {

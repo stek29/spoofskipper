@@ -5,6 +5,7 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -18,6 +19,11 @@ import (
 // providers behind one managed selector, with every probe recently run so a Tick
 // schedules nothing and only evaluates policy and standby ranking.
 func steadyScheduler(tb testing.TB, count int) (*Scheduler, time.Time) {
+	tb.Helper()
+	return steadySchedulerWith(tb, count, &fakeCore{selections: map[string]string{"choice": "c000"}})
+}
+
+func steadySchedulerWith(tb testing.TB, count int, core Core) (*Scheduler, time.Time) {
 	tb.Helper()
 	providers := []string{"p0", "p1", "p2", "p3"}
 	var outbounds []any
@@ -42,7 +48,6 @@ func steadyScheduler(tb testing.TB, count int) (*Scheduler, time.Time) {
 		tb.Error("steady state submitted a probe")
 		return measure.Result{}
 	}}
-	core := &fakeCore{selections: map[string]string{"choice": "c000"}}
 	s := New("", nil)
 	tb.Cleanup(s.Close)
 	if err := s.Configure(context.Background(), core, client, render.Config{"outbounds": outbounds}, candidates, cfg); err != nil {
@@ -116,5 +121,42 @@ func BenchmarkApplyPolicy(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		s.applyPolicy(now)
+	}
+}
+
+// copyingCore returns a fresh selections map per call, like engine.Instance.
+type copyingCore struct {
+	fakeCore
+	calls int
+}
+
+func (c *copyingCore) Selections() map[string]string {
+	c.calls++
+	return maps.Clone(c.selections)
+}
+
+// comparingCore also confirms unchanged selections without a map, like engine.Instance.
+type comparingCore struct{ copyingCore }
+
+func (c *comparingCore) SelectionsEqual(previous map[string]string) bool {
+	return maps.Equal(c.selections, previous)
+}
+
+func BenchmarkInspect(b *testing.B) {
+	for _, bench := range []struct {
+		name string
+		core Core
+	}{
+		{"copying", &copyingCore{fakeCore: fakeCore{selections: map[string]string{"choice": "c000"}}}},
+		{"comparing", &comparingCore{copyingCore{fakeCore: fakeCore{selections: map[string]string{"choice": "c000"}}}}},
+	} {
+		b.Run(bench.name, func(b *testing.B) {
+			s, _ := steadySchedulerWith(b, 149, bench.core)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				s.inspect()
+			}
+		})
 	}
 }

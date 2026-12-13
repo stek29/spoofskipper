@@ -143,3 +143,18 @@ func TestSteadyTickAllocations(t *testing.T) {
 		t.Fatalf("steady Tick allocated %v times", allocs)
 	}
 }
+
+func TestInspectComparesBeforeCopyingSelections(t *testing.T) {
+	core := &comparingCore{copyingCore{fakeCore: fakeCore{selections: map[string]string{"choice": "c000"}}}}
+	s, _ := steadySchedulerWith(t, 8, core)
+	calls := core.calls
+	s.inspect()
+	if core.calls != calls {
+		t.Fatal("unchanged selections were copied")
+	}
+	core.selections["choice"] = "c001"
+	s.inspect()
+	if core.calls != calls+1 || s.active["choice"] != "c001" {
+		t.Fatal("a selection change was not applied")
+	}
+}
