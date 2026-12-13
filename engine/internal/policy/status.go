@@ -53,7 +53,7 @@ func (p *Policy) State(selector string, now time.Time) Details {
 
 // Explain uses the same membership, health and tier pool as Decide.
 func (p *Policy) Explain(selector, current string, candidates map[Key]Candidate, samples map[Key]*Sample, now time.Time, config settings.Settings, members []string) Details {
-	pool := newPool(selector, current, candidates, samples, now, config, members)
+	pool := newPool(selector, current, candidates, samples, now, config, members, nil)
 	out := p.State(selector, now)
 	recovery := pool.active == nil || pool.health(*pool.active) == Failed
 	available := pool.available()

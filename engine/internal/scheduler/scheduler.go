@@ -59,6 +59,12 @@ type Scheduler struct {
 	decisions   map[string]decisionRecord
 	inspectedAt time.Time
 	rotation    map[string]time.Time
+	// standbyGroups is standbys' reusable per-provider scratch.
+	standbyGroups map[string][]rankedKey
+	// scheduleOrder is schedule's reusable ordering buffer.
+	scheduleOrder []policy.Key
+	// members caches each managed selector's leaves for the configured graph.
+	members map[string][]string
 
 	jobs          map[policy.Key]job
 	held          map[policy.Key]measure.Result
@@ -184,6 +190,7 @@ func (s *Scheduler) configure(ctx context.Context, core Core, client ProbeClient
 	s.ctx, s.core, s.client, s.cfg = ctx, core, client, cfg
 	s.downloads, _ = core.(downloadSource)
 	s.graph, s.definitions = graph, definitions
+	s.members = nil
 	s.candidates, s.samples, s.paths = entries, samples, paths
 	s.order = slices.SortedFunc(maps.Keys(entries), compareKeys)
 	s.uplinkDown, s.uplinkChecked = false, time.Time{}

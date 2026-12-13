@@ -63,19 +63,6 @@ func (s *Sample) IsHealthy(now time.Time, maxAge time.Duration) bool {
 	return s != nil && s.Health == Healthy && fresh(s.HealthyAt, now, maxAge)
 }
 
-func (s *Sample) Scored(now time.Time, maxAge time.Duration) []ThroughputSample {
-	if s == nil || s.Health != Healthy {
-		return nil
-	}
-	var recent []ThroughputSample
-	for _, entry := range s.Successes {
-		if fresh(entry.At, now, maxAge) {
-			recent = append(recent, entry)
-		}
-	}
-	return recent
-}
-
 func (s *Sample) Record(result measure.Result, now time.Time, failuresToFail int) {
 	probe := result.Probe
 	if failuresToFail <= 0 {
@@ -144,9 +131,51 @@ func (s *Sample) Record(result measure.Result, now time.Time, failuresToFail int
 	}
 }
 
+// Score is ExplainScore's value without building the explanation; it does not allocate.
 func Score(sample *Sample, weight float64, now time.Time, maxAge time.Duration, capMbps float64) (float64, bool) {
-	details := ExplainScore(sample, weight, now, maxAge, capMbps)
-	return details.Value, details.Scored
+	var w window
+	w.fill(sample, now, maxAge)
+	if w.n == 0 {
+		return 0, false
+	}
+	_, _, rate, latency := w.factors(capMbps)
+	return weight * rate * latency, true
+}
+
+// window holds the scored entries: the last three fresh successes of a healthy sample.
+type window struct {
+	entries [3]ThroughputSample
+	n       int
+}
+
+// fill keeps the same entries as Sample.Scored followed by its last-three cut.
+func (w *window) fill(sample *Sample, now time.Time, maxAge time.Duration) {
+	w.n = 0
+	if sample == nil || sample.Health != Healthy {
+		return
+	}
+	for _, entry := range sample.Successes {
+		if !fresh(entry.At, now, maxAge) {
+			continue
+		}
+		if w.n == len(w.entries) {
+			copy(w.entries[:], w.entries[1:])
+			w.n--
+		}
+		w.entries[w.n] = entry
+		w.n++
+	}
+}
+
+func (w *window) factors(capMbps float64) (medianMbps, medianLatencyMS, rateFactor, latencyFactor float64) {
+	var rates, latencies [3]float64
+	for i, entry := range w.entries[:w.n] {
+		rates[i], latencies[i] = entry.Mbps, entry.LatencyMS
+	}
+	medianMbps, medianLatencyMS = median(rates[:w.n]), median(latencies[:w.n])
+	rateFactor = math.Pow(min(medianMbps, capMbps)/10, .6)
+	latencyFactor = math.Pow(200/max(medianLatencyMS, 20), .4)
+	return medianMbps, medianLatencyMS, rateFactor, latencyFactor
 }
 
 type ScoreDetails struct {
@@ -171,25 +200,21 @@ type ScoreSample struct {
 }
 
 // ExplainScore is the calculation used by policy and its observational status.
+// Policy decisions use Score, which computes the same value without the explanation.
 func ExplainScore(sample *Sample, weight float64, now time.Time, maxAge time.Duration, capMbps float64) ScoreDetails {
 	out := ScoreDetails{Weight: weight, WindowSeconds: maxAge.Seconds(), CapMbps: capMbps, Samples: []ScoreSample{}}
-	recent := sample.Scored(now, maxAge)
-	recent = recent[max(0, len(recent)-3):]
+	var w window
+	w.fill(sample, now, maxAge)
+	recent := w.entries[:w.n]
 	if sample != nil {
 		for _, entry := range sample.Successes {
 			out.Samples = append(out.Samples, ScoreSample{entry.At, entry.Mbps, entry.LatencyMS, fresh(entry.At, now, maxAge), slices.Contains(recent, entry)})
 		}
 	}
-	if len(recent) == 0 {
+	if w.n == 0 {
 		return out
 	}
-	rates, latencies := make([]float64, len(recent)), make([]float64, len(recent))
-	for i, entry := range recent {
-		rates[i], latencies[i] = entry.Mbps, entry.LatencyMS
-	}
-	out.MedianMbps, out.MedianLatencyMS = median(rates), median(latencies)
-	out.RateFactor = math.Pow(min(out.MedianMbps, capMbps)/10, .6)
-	out.LatencyFactor = math.Pow(200/max(out.MedianLatencyMS, 20), .4)
+	out.MedianMbps, out.MedianLatencyMS, out.RateFactor, out.LatencyFactor = w.factors(capMbps)
 	out.Value, out.Scored = weight*out.RateFactor*out.LatencyFactor, true
 	return out
 }

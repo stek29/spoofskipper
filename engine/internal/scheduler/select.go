@@ -22,7 +22,7 @@ func (s *Scheduler) applyPolicy(now time.Time) map[policy.Key]measure.Kind {
 			continue
 		}
 		// Rendering flattens managed selectors to selectable leaves.
-		members := s.graph.Dependencies(selector, true)
+		members := s.selectorMembers(selector)
 		p := s.policies[selector]
 		if p == nil {
 			p = policy.New()
@@ -56,6 +56,19 @@ func (s *Scheduler) applyPolicy(now time.Time) map[policy.Key]measure.Kind {
 		return nil
 	}
 	return requested
+}
+
+// selectorMembers caches graph.Dependencies, which copies, for the configured graph.
+func (s *Scheduler) selectorMembers(selector string) []string {
+	members, ok := s.members[selector]
+	if !ok {
+		if s.members == nil {
+			s.members = map[string][]string{}
+		}
+		members = s.graph.Dependencies(selector, true)
+		s.members[selector] = members
+	}
+	return members
 }
 
 func (s *Scheduler) testDue(test policy.Test, since, now time.Time) bool {
