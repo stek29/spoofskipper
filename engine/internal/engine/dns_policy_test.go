@@ -117,13 +117,12 @@ func TestTemplateFakeIPDNS(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "spoofskipper.jsonnet"), template, 0600))
 	const site = `{ overrides(subscriptions):: {
 	  default_dns: {type:"udp",server:"127.0.0.1",server_port:%d},
-	  zapret_dns: {type:"udp",server:"127.0.0.1",server_port:%d},
-	  zapret_geosites: [], zapret_rule_sets: [], proxy_geosites: [], proxy_rule_sets: ["protected"],
+	  ipv6_only_rule_sets: [], proxy_geosites: [], proxy_rule_sets: ["protected"],
 	  extra_rule_sets: [{type:"local",tag:["optional","protected"],path:"{tag}.json"}],
 	  cache_file: {enabled:true,path:"cache.db",store_fakeip:true,store_dns:true},
 	  auto_detect_interface:false,
 	} }`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "local-spoofskipper.jsonnet"), []byte(fmt.Sprintf(site, port, port)), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "local-spoofskipper.jsonnet"), []byte(fmt.Sprintf(site, port)), 0600))
 	ctx := BaseContext(WithBasePath(context.Background(), dir))
 	g, err := config.Load(ctx, dir, "", true)
 	require.NoError(t, err)
@@ -208,9 +207,9 @@ func TestTemplateFakeIPDNS(t *testing.T) {
 		require.Equal(t, before, calls.Load())
 	})
 	t.Run("authored resolver precedence", func(t *testing.T) {
-		// Put the same name in the earlier zapret group and the FakeIP group.
+		// Put the same name in the earlier IPv6-only group and the FakeIP group.
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "optional.json"), []byte(`{"version":4,"rules":[{"domain":"overlap.test"}]}`), 0600))
-		overlapSite := strings.Replace(fmt.Sprintf(site, port, port), "zapret_rule_sets: []", `zapret_rule_sets: ["optional"]`, 1)
+		overlapSite := strings.Replace(fmt.Sprintf(site, port), "ipv6_only_rule_sets: []", `ipv6_only_rule_sets: ["optional"]`, 1)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "local-spoofskipper.jsonnet"), []byte(overlapSite), 0600))
 		g, err := config.Load(ctx, dir, "", true)
 		require.NoError(t, err)
@@ -227,10 +226,22 @@ func TestTemplateFakeIPDNS(t *testing.T) {
 		require.NoError(t, err)
 		defer instance.Close()
 		router := service.FromContext[adapter.DNSRouter](instance.Context())
-		resp, err := router.Exchange(ctx, new(mdns.Msg).SetQuestion("overlap.test.", mdns.TypeA), adapter.DNSQueryOptions{})
+		before := calls.Load()
+		// The real AAAA record comes from the upstream, not the FakeIP range.
+		resp, err := router.Exchange(ctx, new(mdns.Msg).SetQuestion("overlap.test.", mdns.TypeAAAA), adapter.DNSQueryOptions{})
 		require.NoError(t, err)
+		require.Equal(t, mdns.RcodeSuccess, resp.Rcode)
 		require.Len(t, resp.Answer, 1)
-		require.Equal(t, "192.0.2.1", resp.Answer[0].(*mdns.A).A.String())
+		require.Equal(t, "2001:db8::1", resp.Answer[0].(*mdns.AAAA).AAAA.String())
+		require.Equal(t, before+1, calls.Load())
+		// A, HTTPS and SVCB get empty answers instead of FakeIP addresses.
+		for _, kind := range []uint16{mdns.TypeA, mdns.TypeHTTPS, mdns.TypeSVCB} {
+			resp, err := router.Exchange(ctx, new(mdns.Msg).SetQuestion("overlap.test.", kind), adapter.DNSQueryOptions{})
+			require.NoError(t, err)
+			require.Equal(t, mdns.RcodeSuccess, resp.Rcode)
+			require.Empty(t, resp.Answer)
+		}
+		require.Equal(t, before+1, calls.Load())
 	})
 
 }

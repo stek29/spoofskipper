@@ -12,15 +12,10 @@ local default_config = {
     type: 'udp',
     server: '77.88.8.8',
   },
-  // dns server for domains in the zapret tier
-  zapret_dns: {
-    type: 'udp',
-    server: '8.8.8.8',
-  },
 
   // define additional dns servers
   extra_dns_servers: [],
-  // additional dns.rules: after zapret/antizapret, just before default
+  // additional dns.rules: after the IPv6-only, FakeIP and HTTPS/SVCB rules, just before default
   extra_dns_rules: [],
 
   // settings for tun inbound
@@ -104,13 +99,6 @@ local default_config = {
   // extra outbounds
   outbounds: [],
 
-  // sing-geosite names to route to zapret
-  zapret_geosites: [
-    'youtube',
-  ],
-  // extra rule_sets to route to zapret
-  zapret_rule_sets: [],
-
   // sing-geosite names to route to proxy
   proxy_geosites: [],
   // extra rule_sets to route to proxy
@@ -190,7 +178,7 @@ local default_config = {
         http_client: config.gs_http_client,
       }
       for geosite_name in std.uniq(std.sort(
-        config.proxy_geosites + config.zapret_geosites + config.ipv4_only_geosites
+        config.proxy_geosites + config.ipv4_only_geosites
         + config.ipv6_only_geosites
       ))
     ];
@@ -198,8 +186,6 @@ local default_config = {
     local geosite_tags(names) = ['gs-' + n for n in std.uniq(std.sort(names))];
 
     local proxy_rule_sets = std.sort(config.proxy_rule_sets + geosite_tags(config.proxy_geosites));
-    local zapret_rule_sets = std.sort(config.zapret_rule_sets + geosite_tags(config.zapret_geosites));
-    local hijack_rule_sets = std.sort(proxy_rule_sets + zapret_rule_sets);
     local ipv4_only_rule_sets = std.uniq(std.sort(
       config.ipv4_only_rule_sets + geosite_tags(config.ipv4_only_geosites)
     ));
@@ -214,9 +200,6 @@ local default_config = {
         servers: [
           config.default_dns {
             tag: 'default',
-          },
-          config.zapret_dns {
-            tag: 'zapret',
           },
           config.fakeip_dns {
             tag: 'fakeip',
@@ -243,14 +226,9 @@ local default_config = {
             rule_set: ipv6_only_rule_sets,
           },
           {
-            // Resolve real records before overlapping Zapret or FakeIP lists.
+            // Resolve real records before overlapping FakeIP lists.
             server: config.ipv6_only_dns_server,
             rule_set: ipv6_only_rule_sets,
-          },
-          {
-            server: 'zapret',
-            query_type: ['A', 'AAAA', 'CNAME'],
-            rule_set: zapret_rule_sets,
           },
           {
             server: 'fakeip',
@@ -263,7 +241,7 @@ local default_config = {
             action: 'predefined',
             rcode: 'NOERROR',
             query_type: ['SVCB', 'HTTPS'],
-            rule_set: hijack_rule_sets,
+            rule_set: proxy_rule_sets,
           },
         ] if std.length(rule.rule_set) > 0] + config.extra_dns_rules,
       },

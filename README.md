@@ -11,7 +11,6 @@ DPI bypass now ships as the `zapret2` OpenWrt package; see [openwrt/README.md](o
 
 core part - manages dns routing:
 - to be proxied -- responds with `fakeip` addresses
-- to be zapret'ed -- forwarded to the configured `zapret_dns` server
 - others -- forwarded to upstream resolver, returned as-is
 
 and runs tunnels themselves. it's expected that its `fakeip` range will be routed to the engine host,
@@ -38,10 +37,6 @@ private site overrides there.
       type: 'https',
       server: '77.88.8.8',
     },
-    zapret_dns: {
-      type: 'udp',
-      server: '192.168.1.2',
-    },
 
     tun_outbound: 'proxy',
 
@@ -56,7 +51,6 @@ private site overrides there.
       },
     ],
 
-    zapret_geosites: ['youtube'],
     proxy_geosites: ['openai', 'notion'],
     proxy_rule_sets+: ['local-proxy'],
     extra_rule_sets+: [
@@ -121,8 +115,8 @@ A match from either list applies the same DNS policy. The local JSON file and
 Set `ipv6_only_geosites` and/or `ipv6_only_rule_sets` to return empty `NOERROR`
 answers for `A`, `HTTPS`, and `SVCB` queries. Other records, including real
 `AAAA` answers, use `ipv6_only_dns_server` (the `default` resolver unless
-overridden). These rules run before Zapret and FakeIP, including when names
-also match those lists.
+overridden). These rules run before FakeIP, including when names also match
+those lists.
 
 For example, inside `overrides`:
 
