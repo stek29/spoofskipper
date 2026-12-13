@@ -24,14 +24,50 @@ func (i *Instance) Selections() map[string]string {
 	if i.ctx.Err() != nil {
 		return choices
 	}
-	for _, ob := range i.box.Outbound().Outbounds() {
-		if s, ok := ob.(adapter.OutboundGroup); ok {
-			if selected := s.Selected("tcp"); selected != nil {
-				choices[s.Tag()] = selected.Tag()
-			}
+	for _, g := range i.groupsLocked() {
+		if selected := g.Selected("tcp"); selected != nil {
+			choices[g.Tag()] = selected.Tag()
 		}
 	}
 	return choices
+}
+
+// SelectionsEqual reports whether Selections would equal previous, without allocating.
+func (i *Instance) SelectionsEqual(previous map[string]string) bool {
+	i.access.RLock()
+	defer i.access.RUnlock()
+	if i.ctx.Err() != nil {
+		return len(previous) == 0
+	}
+	count := 0
+	for _, g := range i.groupsLocked() {
+		selected := g.Selected("tcp")
+		if selected == nil {
+			continue
+		}
+		count++
+		if choice, ok := previous[g.Tag()]; !ok || choice != selected.Tag() {
+			return false
+		}
+	}
+	return count == len(previous)
+}
+
+// groupsLocked returns the outbound groups, listing them only after a publication
+// changed the outbound set. The caller holds i.access in either mode; Publish,
+// the only runtime change to the set, holds it exclusively and drops the cache.
+func (i *Instance) groupsLocked() []adapter.OutboundGroup {
+	if cached := i.groups.Load(); cached != nil {
+		return *cached
+	}
+	var groups []adapter.OutboundGroup
+	for _, ob := range i.box.Outbound().Outbounds() {
+		if g, ok := ob.(adapter.OutboundGroup); ok {
+			groups = append(groups, g)
+		}
+	}
+	i.groups.Store(&groups)
+	return groups
 }
 
 func (i *Instance) Select(selector, target string) error {

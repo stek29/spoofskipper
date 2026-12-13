@@ -135,6 +135,7 @@ func (p *preparedHotUpdate) Publish() (RetiredLeaves, error) {
 		return nil, errors.Join(err, p.abortLocked())
 	}
 	retired, err := p.core.Publish()
+	i.groups.Store(nil)
 	if err != nil {
 		return nil, errors.Join(coreError(i.ctx, err, "publish outbound update failed"), p.abortLocked())
 	}
