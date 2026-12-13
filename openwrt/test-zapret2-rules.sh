@@ -8,11 +8,12 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 files="$repo/openwrt/zapret2/files"
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
 priv=()
 if [[ $EUID != 0 ]]; then
     priv=(sudo)
 fi
+# The namespace test creates root-owned files.
+trap '"${priv[@]}" rm -rf -- "$work"' EXIT
 
 # The file stands alone: it never needs fw4 or any define.
 "${priv[@]}" nft -c -f "$files/rules.nft"
