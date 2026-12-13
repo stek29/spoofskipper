@@ -323,6 +323,7 @@ if command -v busybox >/dev/null && busybox ash -c : 2>/dev/null; then
     # shellcheck disable=SC2016
     out=$(busybox ash -c '
         procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
+        logger() { printf "%s\n" "$*" >> "$TEST_DIR/log"; }
         procd_append_param() { shift; printf "%s\n" "$*"; }
         . "$1"; CONFIG_FILE=$2; RULES_FILE=$3; OLD_RULES_FILE=$2.none; WAN_IFS=/bin/true; start_service' ash "$files/zapret2.init" "$work/ash.conf" "$RULES_FILE")
     [[ $out == $'--a=1\n--b=2' ]]
