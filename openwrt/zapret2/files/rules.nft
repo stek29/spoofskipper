@@ -1,8 +1,9 @@
 # Body of table inet zapret2: only set and chain definitions. The init script
 # wraps this file in the table, validates it with `nft -c` and then loads it
-# (the table is recreated each time, so loading is idempotent). Statements such
-# as `flush ruleset` are syntax errors inside the table and are rejected. The
-# table is separate from fw4's, so a rejected file never touches the firewall.
+# (the table is recreated each time, so loading is idempotent). Lines starting
+# with a top-level command (table, flush, delete, add, include, ...) are refused
+# before validation, so this file cannot escape its table by accident. The table
+# is separate from fw4's, so a rejected file never touches the firewall.
 # Apply changes with:  service zapret2 reload
 #
 # zapret2_wan_ifs is filled by the init script, the fw4 include and the iface

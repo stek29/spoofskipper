@@ -300,10 +300,13 @@ table. Nothing is added to fw4's rule templates or the `nftables.d` include
 directories, so fw4 never reads a zapret2 file and a mistake in the rules cannot
 make fw4 fail to load. `rules.nft` holds only the table body (sets and chains);
 the init script wraps it in `table inet zapret2 { include "..." }` after
-deleting the old table, so top-level statements such as `flush ruleset` or
-`delete table inet fw4` are syntax errors there and are rejected by validation.
-This stops accidents; it does not sandbox someone who deliberately edits the
-init script. `fw4 start`, `stop`, `reload` and `restart` leave the table alone.
+deleting the old table. Before validation it refuses any file with a line that
+starts, or follows `}` or `;`, with a top-level command keyword (`table`,
+`flush`, `delete`, `add`, `include` and the like), because unbalanced braces
+could otherwise close the wrapper and run such a command (for example deleting
+fw4's table). A refused file is logged and not loaded. This stops accidents and
+the multi-line brace escape; it does not sandbox someone who deliberately edits
+the init script. `fw4 start`, `stop`, `reload` and `restart` leave the table alone.
 
 `fw4 flush` and `/etc/init.d/firewall stop` run `nft flush ruleset`-like
 cleanup and remove every table, ours included. A fw4 script include
@@ -352,7 +355,8 @@ procd respawns it. `stop` deletes the table, as does removing the package.
 `start`, `stop`, `restart` and `reload` can be repeated safely. A missing
 `nfqws2.conf` is an error before anything is loaded, `reload` while the service
 is stopped logs and fails without creating the table, and a package upgrade
-does not start a service that was disabled.
+does not start a service that was disabled (a disabled one that is still
+running is kept registered with procd, so nfqws2 is not killed by the upgrade).
 
 **IPv6 calls are rejected.** The table answers forwarded IPv6 call traffic to
 the WAN (the ports in `zapret2_v6_ports`, and STUN by magic cookie) with ICMPv6

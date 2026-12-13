@@ -119,6 +119,11 @@ reset
 touch "$work/disabled"
 PKG_UPGRADE=1 start_service
 [[ ! -e "$work/calls" && ! -e "$work/procd" && ! -e "$work/table" ]]
+# Disabled but running: procd must keep an instance, so start proceeds.
+reset
+touch "$work/disabled" "$work/running"
+PKG_UPGRADE=1 start_service
+diff -u <(expected_procd) "$work/procd"
 # An upgrade of an enabled service, and a manual start of a disabled one, start.
 reset
 touch "$work/disabled"
@@ -141,6 +146,21 @@ if reload_service; then
     exit 1
 fi
 [[ ! -e "$work/table" ]]
+
+# Top-level commands in rules.nft are refused before nft sees the file.
+for bad in $'flush ruleset' $'  delete table inet fw4' $'add table ip x' $'chain a { }\n}\ndelete table inet fw4\ntable inet zapret2 {' $'chain a { } ; delete table inet fw4' $'} include "/x"'; do
+    reset
+    { cat "$files/rules.nft"; printf '%s\n' "$bad"; } > "$RULES_FILE"
+    if load_rules; then
+        echo "rules guard accepted: $bad" >&2
+        exit 1
+    fi
+    grep -q 'daemon.err.*top-level command' "$work/log"
+    [[ ! -e "$work/calls" ]]
+done
+cp "$files/rules.nft" "$RULES_FILE"
+reset
+load_rules
 
 # A load failure after validation is reported too.
 reset

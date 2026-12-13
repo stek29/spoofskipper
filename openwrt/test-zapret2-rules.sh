@@ -18,13 +18,15 @@ trap '"${priv[@]}" rm -rf -- "$work"' EXIT
 # rules.nft is only the table body; the init script wraps it. Use that wrapper.
 # shellcheck source=openwrt/zapret2/files/zapret2.init
 source "$files/zapret2.init"
-check() { RULES_FILE=$1 rules_script | "${priv[@]}" nft -c -f - 2>/dev/null; }
+logger() { :; }
+# Same two steps as load_rules: the guard, then nft's own validation.
+check() { RULES_FILE=$1 rules_guard && RULES_FILE=$1 rules_script | "${priv[@]}" nft -c -f - 2>/dev/null; }
 check "$files/rules.nft"
 
 # Broken input fails validation, including top-level statements that would
 # take the firewall down if the file were loaded as a complete script.
 i=0
-for bad in 'this is not nft' 'flush ruleset' 'delete table inet fw4' 'table inet fw4 { }' '} table ip x {'; do
+for bad in 'this is not nft' 'flush ruleset' 'delete table inet fw4' 'table inet fw4 { }' '} table ip x {' $'chain a { }\n}\ndelete table inet fw4\ntable inet zapret2 {'; do
     i=$((i + 1))
     { cat "$files/rules.nft"; echo "$bad"; } > "$work/bad$i.nft"
     if check "$work/bad$i.nft"; then

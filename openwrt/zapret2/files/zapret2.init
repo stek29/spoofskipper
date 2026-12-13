@@ -18,9 +18,19 @@ log_err() {
 	logger -t zapret2 -p daemon.err "$*"
 }
 
-# rules.nft is only the table body. The wrapper recreates the table, so a rules
-# file cannot contain top-level statements such as `flush ruleset`: nft rejects
-# them as syntax errors. Nothing here touches fw4.
+# rules.nft is only the table body, wrapped so the table is recreated. nft takes
+# the included text as part of the table block, but unbalanced braces could close
+# that block and run top-level commands. The guard rejects any line that starts
+# (or follows `}` or `;`) with a top-level command keyword, which stops that
+# accident, including a multi-line escape. It is not a sandbox for deliberate
+# edits. Nothing here touches fw4.
+rules_guard() {
+	if grep -Eiq '(^|[};])[[:space:]]*(table|flush|delete|add|insert|replace|create|reset|destroy|include|list|define|monitor|export|import|describe|rename)([[:space:]]|$)' "$RULES_FILE" 2>/dev/null; then
+		log_err "$RULES_FILE has a top-level command (table, flush, delete, ...); only set and chain definitions are allowed, rules not loaded"
+		return 1
+	fi
+}
+
 rules_script() {
 	printf 'table inet zapret2\ndelete table inet zapret2\ntable inet zapret2 {\ninclude "%s"\n}\n' "$RULES_FILE"
 }
@@ -28,6 +38,7 @@ rules_script() {
 # Validate, then load (idempotent), then fill the WAN interface set. A rejected
 # file is never loaded; an already loaded table stays as it is.
 load_rules() {
+	rules_guard || return 1
 	if ! nft_out=$(rules_script | nft -c -f - 2>&1); then
 		log_err "$RULES_FILE failed validation, rules not loaded: $(printf '%s' "$nft_out" | tr '\n' ' ')"
 		return 1
@@ -45,7 +56,8 @@ delete_rules() {
 
 start_service() {
 	# An upgrade calls start; do not bring up a service that was disabled.
-	[ "${PKG_UPGRADE:-}" = 1 ] && ! enabled && return 0
+	# A running one is left to procd: returning without an instance would stop it.
+	[ "${PKG_UPGRADE:-}" = 1 ] && ! enabled && ! running && return 0
 
 	# Check first so a missing file leaves no table behind.
 	if [ ! -r "$CONFIG_FILE" ]; then
