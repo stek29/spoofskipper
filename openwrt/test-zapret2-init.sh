@@ -62,7 +62,7 @@ source "$files/zapret2.init"
 grep -qxF '/etc/zapret2/' "$files/zapret2.keep"
 grep -qxF -- '--blob=quic_dbank:@/usr/share/zapret2/files/quic_initial_dbankcloud_ru.bin' "$files/nfqws2.conf"
 # The conffile is only the strategy; the init script owns the rest.
-if grep -qE -- '^[[:space:]]*--(user|qnum|fwmark|bind-fix4|bind-fix6)([=[:space:]]|$)' "$files/nfqws2.conf"; then
+if grep -qE -- '^[[:space:]]*--(user|uid|qnum|fwmark|bind-fix4|bind-fix6)([=[:space:]]|$)' "$files/nfqws2.conf"; then
     echo 'nfqws2.conf must not set options the init script owns' >&2
     exit 1
 fi
@@ -77,8 +77,8 @@ if grep -vE '^[[:space:]]*#' "$files/rules.nft" | grep -qE '0x40000000|to [0-9]|
     exit 1
 fi
 # owned_opt matches the option itself and its =value form only.
-for o in --user=daemon --qnum=200 --qnum --fwmark=0x1 --bind-fix4 --bind-fix6; do owned_opt "$o" >/dev/null; done
-for o in --qnum2=1 --users --filter-udp=1-65535 --lua-desync=fake ' --qnum=1' --qnum\ 200; do
+for o in --user=daemon --qnum=200 --qnum --fwmark=0x1 --bind-fix4 --bind-fix6 --uid=0:0 --uid; do owned_opt "$o" >/dev/null; done
+for o in --qnum2=1 --users --uids=1 --qn=200 --fwm=0x1 --filter-udp=1-65535 --lua-desync=fake ' --qnum=1' --qnum\ 200; do
     if owned_opt "$o" >/dev/null; then echo "owned_opt matched $o" >&2; exit 1; fi
 done
 # rules.nft is the table body: it must not carry the table statements itself.
@@ -164,6 +164,25 @@ if grep -q "$OLD_RULES_FILE" "$work/calls"; then
 fi
 grep -qF "include \"$RULES_FILE\"" "$work/calls"
 rm "$OLD_RULES_FILE"
+
+# A value-taking owned option with its value on the next line (as nfqws2's
+# getopt_long would read it) drops both lines with one warning, skipping
+# comments and blank lines in between; a bare one at the end is dropped alone.
+# --uid is owned too: it would override --user.
+reset
+printf 'eth0\n' > "$work/zone"
+printf '%s\n' '--qnum' '200' '--filter-udp=1' '--uid=0:0' '--fwmark' '# c' '' '0x1' '--bind-fix4' '--uid' '1:1' \
+    '--lua-desync=x' '--user' > "$work/split.conf"
+CONFIG_FILE="$work/split.conf" start_service
+diff -u <(printf 'arg %s\n' '--filter-udp=1' '--lua-desync=x') <(grep '^arg ' "$work/procd")
+diff -u <(grep 'daemon.warn' "$work/log" | sed "s|$work/split.conf|CONF|") - <<'WARN'
+-t zapret2 -p daemon.warn ignoring '--qnum' '200' in CONF: --qnum is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--uid=0:0' in CONF: --uid is set by the init script; remove the line
+-t zapret2 -p daemon.warn ignoring '--fwmark' '0x1' in CONF: --fwmark is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--bind-fix4' in CONF: --bind-fix4 is set by the init script; remove the line
+-t zapret2 -p daemon.warn ignoring '--uid' '1:1' in CONF: --uid is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--user' in CONF: --user is set by the init script; remove the line
+WARN
 
 # Repeating start is safe: it loads the same file again.
 rm "$work/calls"
@@ -316,10 +335,17 @@ if grep -hv '^#' "$files/zapret2.fw4include" "$files/zapret2-wan-ifs" "$files/za
 fi
 grep -q 'path=/usr/share/zapret2/fw4-include' "$files/zapret2.uci-defaults"
 
-# The conffile parser under busybox ash, as on the router.
-if command -v busybox >/dev/null && busybox ash -c : 2>/dev/null; then
+# The conffile parser under busybox ash, as on the router. CI installs busybox;
+# elsewhere a missing one is reported as skipped.
+if ! command -v busybox >/dev/null || ! busybox ash -c : 2>/dev/null; then
+    if [[ -n ${CI:-} ]]; then
+        echo 'busybox ash is required in CI' >&2
+        exit 1
+    fi
+    echo 'SKIP: busybox ash unavailable; conffile parser not tested under ash' >&2
+else
     reset
-    printf '# c\n  --a=1 \r\n--qnum=7\n\n--b=2' > "$work/ash.conf"
+    printf '# c\n  --a=1 \r\n--qnum=7\n--fwmark\n0x1\n\n--b=2' > "$work/ash.conf"
     # shellcheck disable=SC2016
     out=$(busybox ash -c '
         procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
@@ -328,5 +354,6 @@ if command -v busybox >/dev/null && busybox ash -c : 2>/dev/null; then
         . "$1"; CONFIG_FILE=$2; RULES_FILE=$3; OLD_RULES_FILE=$2.none; WAN_IFS=/bin/true; start_service' ash "$files/zapret2.init" "$work/ash.conf" "$RULES_FILE")
     [[ $out == $'--a=1\n--b=2' ]]
     grep -q "daemon.warn.*ignoring '--qnum=7'" "$work/log"
+    grep -q "daemon.warn.*ignoring '--fwmark' '0x1'" "$work/log"
 fi
 echo ok

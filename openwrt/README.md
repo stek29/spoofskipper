@@ -331,8 +331,12 @@ rules depend on, `--user=daemon`, `--qnum=200`, `--fwmark=0x40000000`,
 `zapret-antidpi` and `zapret-auto`. The queue number and mark are defined once
 in the init script (`QNUM`, `FWMARK`) and reach the rules as nft defines, so
 they cannot drift apart. A line in `nfqws2.conf` that sets one of those five
-options (`--opt` or `--opt=value`) is dropped with a `daemon.warn` message
-naming it, and the service starts with the init script's values. After editing
+options or `--uid` (which would override `--user`), as `--opt`, `--opt=value`,
+or `--opt` with its value on the next line, is dropped with a `daemon.warn`
+message naming it, and the service starts with the init script's values. Only
+the full option name is recognised: an abbreviation that nfqws2's option parser
+would accept, such as `--qn=`, is passed through, so spell owned options in
+full (better, remove them). After editing
 it:
 
 ```sh

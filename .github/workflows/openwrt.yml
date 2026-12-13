@@ -58,7 +58,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential file gawk libncurses-dev nftables python3-setuptools rsync shellcheck unzip wget zstd
+            build-essential busybox file gawk libncurses-dev nftables python3-setuptools rsync shellcheck unzip wget zstd
       - name: Check package scripts
         if: steps.changes.outputs.run == 'true'
         run: |
