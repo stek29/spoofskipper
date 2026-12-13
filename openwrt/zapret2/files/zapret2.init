@@ -8,14 +8,32 @@ START=90 STOP=10 USE_PROCD=1
 PROG=/usr/bin/nfqws2
 LUA_DIR=/usr/share/zapret2/lua
 CONFIG_FILE=/etc/zapret2/nfqws2.conf
-RULES_FILE=/etc/zapret2/rules.nft
+# Package-owned queue rules; the only conffile is nfqws2.conf (the strategy).
+RULES_FILE=/usr/share/zapret2/rules.nft
+# The conffile up to r35. Ignored now; left for the owner to remove.
+OLD_RULES_FILE=/etc/zapret2/rules.nft
 WAN_IFS=/usr/libexec/zapret2-wan-ifs
 # Stock OpenWrt account. The static binary reads /etc/passwd itself.
 RUN_USER=daemon
+# The queue number and the mark of generated packets are defined only here: the
+# rules get them as $ZAPRET2_QNUM and $ZAPRET2_MARK, nfqws2 as --qnum and
+# --fwmark, so the two cannot drift apart.
+QNUM=200
 FWMARK=0x40000000
+# nfqws2 options that belong to the rules above, not to the strategy (--uid
+# would override --user). They are always passed by this script, and removed
+# with a warning from nfqws2.conf. Only the full spelling is recognised, not
+# getopt_long abbreviations such as --qn=.
+OWNED_OPTS='--user --uid --qnum --fwmark --bind-fix4 --bind-fix6'
+# Those that take a value, which may also follow on the next line.
+OWNED_VALUE_OPTS='--user --uid --qnum --fwmark'
 
 log_err() {
 	logger -t zapret2 -p daemon.err "$*"
+}
+
+log_warn() {
+	logger -t zapret2 -p daemon.warn "$*"
 }
 
 # rules.nft is only the table body, wrapped so the table is recreated. nft takes
@@ -32,7 +50,21 @@ rules_guard() {
 }
 
 rules_script() {
+	printf 'define ZAPRET2_QNUM = %s\ndefine ZAPRET2_MARK = %s\n' "$QNUM" "$FWMARK"
 	printf 'table inet zapret2\ndelete table inet zapret2\ntable inet zapret2 {\ninclude "%s"\n}\n' "$RULES_FILE"
+}
+
+# Prints the option name if $1 is one this script owns (--opt or --opt=value).
+owned_opt() {
+	for opt in $OWNED_OPTS; do
+		case $1 in
+		"$opt" | "$opt="*)
+			printf '%s' "$opt"
+			return 0
+			;;
+		esac
+	done
+	return 1
 }
 
 # Validate, then load (idempotent), then fill the WAN interface set. A rejected
@@ -64,17 +96,24 @@ start_service() {
 		log_err "$CONFIG_FILE is missing; not starting nfqws2"
 		return 1
 	fi
+	if [ -e "$OLD_RULES_FILE" ]; then
+		logger -t zapret2 -p daemon.notice "$OLD_RULES_FILE is no longer used (rules are package-owned in $RULES_FILE); remove it"
+	fi
 	# Without rules nothing is queued, so nfqws2 still starts.
 	load_rules || :
 
 	procd_open_instance
-	procd_set_param command "$PROG" "--user=$RUN_USER" "--fwmark=$FWMARK" \
+	procd_set_param command "$PROG" "--user=$RUN_USER" "--qnum=$QNUM" "--fwmark=$FWMARK" \
+		"--bind-fix4" "--bind-fix6" \
 		"--lua-init=@$LUA_DIR/zapret-lib.lua" \
 		"--lua-init=@$LUA_DIR/zapret-antidpi.lua" \
 		"--lua-init=@$LUA_DIR/zapret-auto.lua"
 	# One argument per line. Blank lines and lines starting with # are skipped;
 	# surrounding whitespace and a trailing CR are removed. Nothing else is
-	# interpreted: quotes and trailing comments stay in the argument.
+	# interpreted: quotes and trailing comments stay in the argument. Options
+	# this script passes itself (an old or edited nfqws2.conf may still have
+	# them) are dropped with a warning, so they cannot disagree with the rules.
+	owned=
 	while IFS= read -r line || [ -n "$line" ]; do
 		line=${line%"$(printf '\r')"}
 		line=${line#"${line%%[![:space:]]*}"}
@@ -82,8 +121,28 @@ start_service() {
 		case $line in
 		'' | '#'*) continue ;;
 		esac
+		# The argument after a bare owned option is its value, as nfqws2
+		# would read it: drop both with one warning.
+		if [ -n "$owned" ]; then
+			log_warn "ignoring '$owned' '$line' in $CONFIG_FILE: $owned is set by the init script; remove the lines"
+			owned=
+			continue
+		fi
+		if opt=$(owned_opt "$line"); then
+			case " $OWNED_VALUE_OPTS " in
+			*" $line "*)
+				owned=$line
+				continue
+				;;
+			esac
+			log_warn "ignoring '$line' in $CONFIG_FILE: $opt is set by the init script; remove the line"
+			continue
+		fi
 		procd_append_param command "$line"
 	done < "$CONFIG_FILE"
+	if [ -n "$owned" ]; then
+		log_warn "ignoring '$owned' in $CONFIG_FILE: $owned is set by the init script; remove the line"
+	fi
 	# Restart when the configuration, the binary or a Lua library changes, for
 	# example when an upgrade replaces them.
 	procd_set_param file "$CONFIG_FILE" "$PROG" \

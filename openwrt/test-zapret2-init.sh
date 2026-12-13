@@ -55,12 +55,32 @@ running() { [[ -e "$work/running" ]]; }
 
 # shellcheck source=openwrt/zapret2/files/zapret2.init
 source "$files/zapret2.init"
-[[ $USE_PROCD == 1 && $PROG == /usr/bin/nfqws2 && $RUN_USER == daemon && $FWMARK == 0x40000000 ]]
-[[ $CONFIG_FILE == /etc/zapret2/nfqws2.conf && $RULES_FILE == /etc/zapret2/rules.nft ]]
+[[ $USE_PROCD == 1 && $PROG == /usr/bin/nfqws2 && $RUN_USER == daemon && $FWMARK == 0x40000000 && $QNUM == 200 ]]
+[[ $CONFIG_FILE == /etc/zapret2/nfqws2.conf && $RULES_FILE == /usr/share/zapret2/rules.nft ]]
+[[ $OLD_RULES_FILE == /etc/zapret2/rules.nft ]]
 [[ $LUA_DIR == /usr/share/zapret2/lua && $WAN_IFS == /usr/libexec/zapret2-wan-ifs ]]
 grep -qxF '/etc/zapret2/' "$files/zapret2.keep"
-grep -qxF -- '--qnum=200' "$files/nfqws2.conf"
 grep -qxF -- '--blob=quic_dbank:@/usr/share/zapret2/files/quic_initial_dbankcloud_ru.bin' "$files/nfqws2.conf"
+# The conffile is only the strategy; the init script owns the rest.
+if grep -qE -- '^[[:space:]]*--(user|uid|qnum|fwmark|bind-fix4|bind-fix6)([=[:space:]]|$)' "$files/nfqws2.conf"; then
+    echo 'nfqws2.conf must not set options the init script owns' >&2
+    exit 1
+fi
+# The rules take the queue number and mark from the init script's defines, and
+# carry no site policy (IPv6 call rejection lives in the site's firewall).
+# shellcheck disable=SC2016
+grep -q 'queue flags bypass to \$ZAPRET2_QNUM$' "$files/rules.nft"
+# shellcheck disable=SC2016
+[[ $(grep -c 'meta mark & \$ZAPRET2_MARK ' "$files/rules.nft") == 2 ]]
+if grep -vE '^[[:space:]]*#' "$files/rules.nft" | grep -qE '0x40000000|to [0-9]|reject|ipv6|v6_|hook forward'; then
+    echo 'rules.nft must use the defines and carry no IPv6 call policy' >&2
+    exit 1
+fi
+# owned_opt matches the option itself and its =value form only.
+for o in --user=daemon --qnum=200 --qnum --fwmark=0x1 --bind-fix4 --bind-fix6 --uid=0:0 --uid; do owned_opt "$o" >/dev/null; done
+for o in --qnum2=1 --users --uids=1 --qn=200 --fwm=0x1 --filter-udp=1-65535 --lua-desync=fake ' --qnum=1' --qnum\ 200; do
+    if owned_opt "$o" >/dev/null; then echo "owned_opt matched $o" >&2; exit 1; fi
+done
 # rules.nft is the table body: it must not carry the table statements itself.
 if grep -qE '^(table|delete|flush)' "$files/rules.nft"; then
     echo 'rules.nft must contain only the table body' >&2
@@ -68,16 +88,17 @@ if grep -qE '^(table|delete|flush)' "$files/rules.nft"; then
 fi
 
 RULES_FILE="$work/rules.nft"
+OLD_RULES_FILE="$work/old-rules.nft"
 CONFIG_FILE="$work/nfqws2.conf"
 WAN_IFS="$files/zapret2-wan-ifs"
 echo 'set s { type ifname }' > "$RULES_FILE"
-printf '# comment\n\n  --qnum=200  \n\t# indented comment\r\n--lua-desync=fake:blob=x:repeats=6\r\n--blob=x:"@a b" # kept\n--filter-l7=discord,stun' > "$CONFIG_FILE"
+printf '# comment\n\n  --filter-udp=1-65535  \n\t# indented comment\r\n--lua-desync=fake:blob=x:repeats=6\r\n--blob=x:"@a b" # kept\n--filter-l7=discord,stun' > "$CONFIG_FILE"
 
 expected_procd() {
     cat <<EXPECTED
 open
-command $PROG --user=daemon --fwmark=0x40000000 --lua-init=@$LUA_DIR/zapret-lib.lua --lua-init=@$LUA_DIR/zapret-antidpi.lua --lua-init=@$LUA_DIR/zapret-auto.lua
-arg --qnum=200
+command $PROG --user=daemon --qnum=200 --fwmark=0x40000000 --bind-fix4 --bind-fix6 --lua-init=@$LUA_DIR/zapret-lib.lua --lua-init=@$LUA_DIR/zapret-antidpi.lua --lua-init=@$LUA_DIR/zapret-auto.lua
+arg --filter-udp=1-65535
 arg --lua-desync=fake:blob=x:repeats=6
 arg --blob=x:"@a b" # kept
 arg --filter-l7=discord,stun
@@ -89,6 +110,7 @@ close
 EXPECTED
 }
 wrapper() {
+    printf '| define ZAPRET2_QNUM = 200\n| define ZAPRET2_MARK = 0x40000000\n'
     printf '| table inet zapret2\n| delete table inet zapret2\n| table inet zapret2 {\n| include "%s"\n| }\n' "$RULES_FILE"
 }
 STATE_ARGS='-q -i /var/run/fw4.state -e @.zones[@.name="wan"].match_devices[*]'
@@ -108,6 +130,59 @@ diff -u <(
 ) "$work/calls"
 [[ ! -e "$work/log" ]]
 diff -u <(expected_procd) "$work/procd"
+
+# The shipped strategy passes through unchanged and quietly.
+reset
+printf 'eth0\n' > "$work/zone"
+CONFIG_FILE="$files/nfqws2.conf" start_service
+[[ ! -e "$work/log" ]]
+diff -u <(grep -vE '^(#|$)' "$files/nfqws2.conf" | sed 's/^/arg /') <(grep '^arg ' "$work/procd")
+
+# Upgrade from r35: a kept nfqws2.conf that still sets the options the init
+# script now owns starts with the strategy only, one warning per dropped line.
+# A leftover /etc/zapret2/rules.nft is ignored with a notice.
+reset
+printf 'eth0\n' > "$work/zone"
+# The r35 default nfqws2.conf, minus its comments:
+printf '%s\n' '--qnum=200' '--bind-fix4' '--bind-fix6' \
+    '--blob=quic_dbank:@/usr/share/zapret2/files/quic_initial_dbankcloud_ru.bin' \
+    '--filter-udp=1-65535' '--filter-l7=discord,stun' '--lua-desync=fake:blob=quic_dbank:repeats=6' > "$work/r35.conf"
+printf '%s\n' '--user=root' '  --fwmark=0x1 ' >> "$work/r35.conf"
+grep -qxF -- '--qnum=200' "$work/r35.conf"
+echo 'chain v6_reject { }' > "$OLD_RULES_FILE"
+CONFIG_FILE="$work/r35.conf" start_service
+diff -u <(grep -vE '^(#|$)' "$files/nfqws2.conf" | sed 's/^/arg /') <(grep '^arg ' "$work/procd")
+[[ $(sed -n 2p "$work/procd") == "$(expected_procd | sed -n 2p)" ]]
+for o in --qnum --bind-fix4 --bind-fix6 --user --fwmark; do
+    grep -q "daemon.warn.*ignoring '$o.*r35.conf: $o is set by the init script" "$work/log"
+done
+[[ $(grep -c 'daemon.warn' "$work/log") == 5 ]]
+[[ $(grep -c "daemon.notice.*$OLD_RULES_FILE is no longer used" "$work/log") == 1 ]]
+if grep -q "$OLD_RULES_FILE" "$work/calls"; then
+    echo 'the old rules file must not be loaded' >&2
+    exit 1
+fi
+grep -qF "include \"$RULES_FILE\"" "$work/calls"
+rm "$OLD_RULES_FILE"
+
+# A value-taking owned option with its value on the next line (as nfqws2's
+# getopt_long would read it) drops both lines with one warning, skipping
+# comments and blank lines in between; a bare one at the end is dropped alone.
+# --uid is owned too: it would override --user.
+reset
+printf 'eth0\n' > "$work/zone"
+printf '%s\n' '--qnum' '200' '--filter-udp=1' '--uid=0:0' '--fwmark' '# c' '' '0x1' '--bind-fix4' '--uid' '1:1' \
+    '--lua-desync=x' '--user' > "$work/split.conf"
+CONFIG_FILE="$work/split.conf" start_service
+diff -u <(printf 'arg %s\n' '--filter-udp=1' '--lua-desync=x') <(grep '^arg ' "$work/procd")
+diff -u <(grep 'daemon.warn' "$work/log" | sed "s|$work/split.conf|CONF|") - <<'WARN'
+-t zapret2 -p daemon.warn ignoring '--qnum' '200' in CONF: --qnum is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--uid=0:0' in CONF: --uid is set by the init script; remove the line
+-t zapret2 -p daemon.warn ignoring '--fwmark' '0x1' in CONF: --fwmark is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--bind-fix4' in CONF: --bind-fix4 is set by the init script; remove the line
+-t zapret2 -p daemon.warn ignoring '--uid' '1:1' in CONF: --uid is set by the init script; remove the lines
+-t zapret2 -p daemon.warn ignoring '--user' in CONF: --user is set by the init script; remove the line
+WARN
 
 # Repeating start is safe: it loads the same file again.
 rm "$work/calls"
@@ -260,14 +335,25 @@ if grep -hv '^#' "$files/zapret2.fw4include" "$files/zapret2-wan-ifs" "$files/za
 fi
 grep -q 'path=/usr/share/zapret2/fw4-include' "$files/zapret2.uci-defaults"
 
-# The conffile parser under busybox ash, as on the router.
-if command -v busybox >/dev/null && busybox ash -c : 2>/dev/null; then
-    printf '# c\n  --a=1 \r\n\n--b=2' > "$work/ash.conf"
+# The conffile parser under busybox ash, as on the router. CI installs busybox;
+# elsewhere a missing one is reported as skipped.
+if ! command -v busybox >/dev/null || ! busybox ash -c : 2>/dev/null; then
+    if [[ -n ${CI:-} ]]; then
+        echo 'busybox ash is required in CI' >&2
+        exit 1
+    fi
+    echo 'SKIP: busybox ash unavailable; conffile parser not tested under ash' >&2
+else
+    reset
+    printf '# c\n  --a=1 \r\n--qnum=7\n--fwmark\n0x1\n\n--b=2' > "$work/ash.conf"
     # shellcheck disable=SC2016
     out=$(busybox ash -c '
         procd_open_instance() { :; }; procd_close_instance() { :; }; procd_set_param() { :; }
+        logger() { printf "%s\n" "$*" >> "$TEST_DIR/log"; }
         procd_append_param() { shift; printf "%s\n" "$*"; }
-        . "$1"; CONFIG_FILE=$2; RULES_FILE=$3; WAN_IFS=/bin/true; start_service' ash "$files/zapret2.init" "$work/ash.conf" "$RULES_FILE")
+        . "$1"; CONFIG_FILE=$2; RULES_FILE=$3; OLD_RULES_FILE=$2.none; WAN_IFS=/bin/true; start_service' ash "$files/zapret2.init" "$work/ash.conf" "$RULES_FILE")
     [[ $out == $'--a=1\n--b=2' ]]
+    grep -q "daemon.warn.*ignoring '--qnum=7'" "$work/log"
+    grep -q "daemon.warn.*ignoring '--fwmark' '0x1'" "$work/log"
 fi
 echo ok
