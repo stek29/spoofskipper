@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import unittest
 
-from release import check_releases, needs_release
+from release import PACKAGES, check_releases, needs_release, package_file
 
 
 def release(version, revision="abc", draft=False):
@@ -34,6 +34,11 @@ class ReleasePolicy(unittest.TestCase):
                 self.assertIs(check_releases([existing], existing["tag_name"], "abc"), existing)
                 with self.assertRaisesRegex(ValueError, "another revision"):
                     check_releases([existing], existing["tag_name"], "def")
+
+    def test_package_files_include_zapret2_with_upstream_version(self):
+        self.assertIn("zapret2", PACKAGES)
+        self.assertEqual(package_file("spoofskipper", "35.0.0"), "spoofskipper-35.0.0-r1.apk")
+        self.assertRegex(package_file("zapret2", "35.0.0"), r"^zapret2-[0-9.]+-r35\.apk$")
 
 
 if __name__ == "__main__":

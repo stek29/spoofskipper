@@ -10,8 +10,19 @@ import sys
 import tempfile
 
 # Every release carries all packages; the stable index lists them together.
-PACKAGES = ("spoofskipper", "spoofskipper-nowarp", "spoofskipper-ui")
+PACKAGES = ("spoofskipper", "spoofskipper-nowarp", "spoofskipper-ui", "zapret2")
+UPSTREAM = Path(__file__).resolve().parents[1] / "zapret2" / "upstream.env"
 TAG = re.compile(r"openwrt-v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-r1")
+
+
+def package_file(name, version):
+    """APK file name. zapret2 carries its upstream version and the feed's major as revision."""
+    if name != "zapret2":
+        return f"{name}-{version}-r1.apk"
+    tag = re.search(r"^ZAPRET2_TAG=v([0-9]+(?:\.[0-9]+)+)$", UPSTREAM.read_text(), re.M)
+    if not tag:
+        raise ValueError("Invalid ZAPRET2_TAG")
+    return f"zapret2-{tag[1]}-r{version.split('.')[0]}.apk"
 
 
 def gh(*args):
@@ -60,7 +71,7 @@ def publish(version, signed, pages):
     tag = f"openwrt-v{version}-r1"
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid version")
-    assets = [f"{name}-{version}-r1.apk" for name in PACKAGES]
+    assets = [package_file(name, version) for name in PACKAGES]
     assets += ["packages.adb", "spoofskipper.pem", "build-info.txt", "SHA256SUMS"]
     existing = check_releases(list_releases(repo), tag, revision)
     # GitHub ignores --target if a tag already exists. Resolve annotated tags

@@ -1,0 +1,35 @@
+# Statements inside fw4's `table inet fw4`, included at the end of the table
+# (fw4 table-post include). $wan_devices is fw4's define for the "wan" zone.
+# Apply changes with: fw4 reload
+set zapret2_call_ports {
+	type inet_service
+	flags interval
+	elements = { 590-1400, 3478-3497, 16384-16387, 16393-16402, 19294-19344, 50000-50100 }
+}
+
+# IPv6 calls are rejected so clients fall back to IPv4; admin-prohibited makes ICE switch at once
+chain zapret2_v6_reject {
+	type filter hook forward priority filter - 1; policy accept;
+	oifname $wan_devices meta nfproto ipv6 udp dport @zapret2_call_ports reject with icmpv6 admin-prohibited
+	oifname $wan_devices meta nfproto ipv6 udp length >= 28 @ih,32,32 0x2112a442 @ih,0,2 0 @ih,30,2 0 reject with icmpv6 admin-prohibited
+}
+
+chain zapret2_postnat {
+	type filter hook postrouting priority srcnat + 1; policy accept;
+	oifname $wan_devices meta l4proto udp ct original packets 1-5 meta mark & 0x40000000 == 0 jump zapret2_calls
+}
+
+chain zapret2_calls {
+	udp dport @zapret2_call_ports goto zapret2_queue
+	udp length >= 28 @ih,32,32 0x2112a442 @ih,0,2 0 @ih,30,2 0 goto zapret2_queue
+}
+
+chain zapret2_queue {
+	meta mark set meta mark | 0x20000000
+	queue flags bypass to 200
+}
+
+chain zapret2_predefrag {
+	type filter hook output priority -401; policy accept;
+	meta mark & 0x20000000 != 0 notrack
+}

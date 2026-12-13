@@ -40,6 +40,19 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/^openwrt\\/zapret2\\/upstream\\.env$/"
+      ],
+      "matchStrings": [
+        "ZAPRET2_TAG=(?<currentValue>\\S+)"
+      ],
+      "depNameTemplate": "bol-van/zapret2",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose",
+      "autoReplaceStringTemplate": "ZAPRET2_TAG={{{newValue}}}"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/^zapret2/Dockerfile$/"
       ],
       "matchStrings": [
@@ -100,6 +113,14 @@
         "/^ghcr\\.io\\/stek29\\/spoofskipper\\//"
       ],
       "enabled": false
+    },
+    {
+      "matchPackageNames": [
+        "bol-van/zapret2"
+      ],
+      "prBodyNotes": [
+        "Renovate cannot update the pinned checksum, so the OpenWrt build fails until it is refreshed: run `bash openwrt/zapret2/pin.sh <tag>` and commit `openwrt/zapret2/upstream.env`. After tests pass, bump `VERSION_ENGINE` in `.env` so a new package version is published."
+      ]
     },
     {
       "matchPackageNames": [

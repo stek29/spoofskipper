@@ -1,0 +1,4 @@
+# Installed as an fw4 table-post include: fw4 places it inside `table inet fw4`
+# after its defines. A glob matches zero files without error, so a missing
+# /etc/zapret2/rules.nft can never break the firewall load.
+include "/etc/zapret2/*.nft"

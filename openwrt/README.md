@@ -5,6 +5,8 @@ The release workflow builds ARM64 packages with the checksum-pinned OpenWrt
 contains the engine and a separate capture cleanup/supervision executable.
 The optional `spoofskipper-ui` package contains architecture-independent Clash
 dashboard assets. The default APK version is `VERSION_ENGINE.0.0-r1`.
+The independent `zapret2` package ships the upstream nfqws2 desync tool for call
+traffic (see [zapret2](#zapret2)); its version follows the pinned upstream release.
 
 ## Signed repository
 
@@ -267,11 +269,82 @@ leave through different WANs, so a candidate's scores mix both uplinks.
 scores per WAN; only a failover-style default policy makes probes measure a
 single uplink.
 
+## zapret2
+
+`zapret2` packages the prebuilt static `nfqws2` from a pinned
+[bol-van/zapret2](https://github.com/bol-van/zapret2) release, its three Lua
+libraries and a procd service. It needs `firewall4`, `kmod-nft-queue` and
+`kmod-nft-core`, and is independent of `spoofskipper`. Install it with
+`apk add zapret2`. The service is enabled and started on installation, and
+the package reloads the firewall so its rules load.
+
+The default strategy covers call traffic only: UDP to Discord voice, STUN and
+FaceTime ports leaving the `wan` zone. nfqws2 sees the first packets of each
+flow and sends a fake QUIC initial before it (`fake` with `repeats=6`) for
+connections it classifies as `discord` or `stun`. All other traffic never
+reaches it.
+
+| Purpose | Path |
+| --- | --- |
+| nfqws2 arguments (conffile) | `/etc/zapret2/nfqws2.conf` |
+| fw4 rules (conffile) | `/etc/zapret2/rules.nft` |
+| fw4 include stub | `/usr/share/nftables.d/table-post/20-zapret2.nft` |
+| Lua libraries, fake payload | `/usr/share/zapret2/lua/`, `/usr/share/zapret2/files/` |
+| Upstream license | `/usr/share/licenses/zapret2/LICENSE` |
+
+Both `/etc/zapret2` files are conffiles and `/etc/zapret2/` is kept across
+sysupgrade. There is no UCI config.
+
+**Strategy.** `nfqws2.conf` holds one argument per line; blank lines and lines
+starting with `#` are ignored. The init script adds `--user=daemon`,
+`--fwmark=0x40000000` and `--lua-init` for `zapret-lib`, `zapret-antidpi` and
+`zapret-auto`, so the file only needs the strategy. After editing it:
+
+```sh
+service zapret2 restart
+```
+
+**Ports and queueing.** `rules.nft` is included by fw4 inside `table inet fw4`
+(through the `table-post` include directory, which fw4 places at the end of the
+table, after its `define <zone>_devices` lines). It uses fw4's `$wan_devices`.
+The `zapret2_call_ports` set lists the UDP ports, and STUN is also recognised by
+its magic cookie. Matching packets of the first five of a flow (conntrack
+original direction) are queued to nfqueue 200. After editing:
+
+```sh
+fw4 reload
+```
+
+The stub is `include "/etc/zapret2/*.nft"`; a glob without matches is not an
+error, so removing `rules.nft` cannot break the firewall load. A syntax error in
+it does, like any fw4 include: `fw4 reload` refuses it and keeps the running
+ruleset, but a boot with a broken file leaves fw4 not loaded. Run `fw4 check`
+after editing. Zone `wan` must exist and have devices.
+
+**IPv6 is rejected.** The rules answer IPv6 call traffic to the WAN (the same
+ports, and STUN by magic cookie) with ICMPv6 `admin-prohibited` in the forward
+chain, so clients fall back to IPv4 where the desync applies; the explicit
+error makes ICE switch at once. Other IPv6 traffic is untouched. Delete the
+`zapret2_v6_reject` chain from `rules.nft` to allow IPv6 calls.
+
+**Fail-open.** The queue rule uses `bypass`: if nfqws2 is not running or has
+crashed, packets continue as if the rule did not exist. procd respawns nfqws2.
+Stopping the service does not remove the firewall rules.
+
+**Upstream pin.** `openwrt/zapret2/upstream.env` holds the release tag and the
+SHA-256 of its release tarball; the build fails on a mismatch, and the package
+version is that tag with the feed's major version as the revision (for example
+`1.0.8-r35`). Renovate proposes new tags but cannot compute the checksum, so
+its PR fails until you run `bash openwrt/zapret2/pin.sh vX.Y.Z`, commit
+`upstream.env` and bump `VERSION_ENGINE` in `.env`.
+
 ## Building
 
 Use the **OpenWrt package** workflow for the pinned SDK build. Local builds require
 Linux, the SDK prerequisites, and stripped static Linux ARM64 executables named
-`spoofskipper` and `spoofskipper-capture-cleanup` in one input directory:
+`spoofskipper` and `spoofskipper-capture-cleanup` in one input directory,
+together with `nowarp/spoofskipper` and the staged upstream files from
+`bash openwrt/zapret2/fetch.sh BINARY_DIR/zapret2`:
 
 ```sh
 bash openwrt/build.sh SDK_DIR X.Y.Z BINARY_DIR OUTPUT_DIR SOURCE_DATE_EPOCH
