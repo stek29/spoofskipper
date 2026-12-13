@@ -286,21 +286,24 @@ reaches it.
 
 | Purpose | Path |
 | --- | --- |
-| nfqws2 arguments (conffile) | `/etc/zapret2/nfqws2.conf` |
-| nft table body (conffile) | `/etc/zapret2/rules.nft` |
+| nfqws2 strategy (the only conffile) | `/etc/zapret2/nfqws2.conf` |
+| nft table body (package-owned, do not edit) | `/usr/share/zapret2/rules.nft` |
 | WAN set helper, fw4 include, iface hotplug | `/usr/libexec/zapret2-wan-ifs`, `/usr/share/zapret2/fw4-include`, `/etc/hotplug.d/iface/95-zapret2` |
 | Lua libraries, fake payload | `/usr/share/zapret2/lua/`, `/usr/share/zapret2/files/` |
 | Upstream license | `/usr/share/licenses/zapret2/LICENSE` |
 
-Both `/etc/zapret2` files are conffiles and `/etc/zapret2/` is kept across
-sysupgrade. There is no UCI config.
+`nfqws2.conf` is the only conffile and `/etc/zapret2/` is kept across
+sysupgrade. The queue rules are package mechanics tied to the flags the init
+script passes to nfqws2, so they are replaced on every upgrade. There is no UCI
+config.
 
 **Own table.** The rules live in `table inet zapret2`, separate from fw4's
 table. Nothing is added to fw4's rule templates or the `nftables.d` include
 directories, so fw4 never reads a zapret2 file and a mistake in the rules cannot
 make fw4 fail to load. `rules.nft` holds only the table body (sets and chains);
-the init script wraps it in `table inet zapret2 { include "..." }` after
-deleting the old table. Before validation it refuses any file with a line that
+the init script defines `$ZAPRET2_QNUM` and `$ZAPRET2_MARK` and wraps it in
+`table inet zapret2 { include "..." }` after deleting the old table. Before
+validation it refuses any file with a line that
 starts, or follows `}` or `;`, with a top-level command keyword (`table`,
 `flush`, `delete`, `add`, `include` and the like), because unbalanced braces
 could otherwise close the wrapper and run such a command (for example deleting
@@ -321,22 +324,28 @@ failure is logged to syslog and fw4 only warns. The package never reloads fw4.
 
 **Strategy.** `nfqws2.conf` holds one argument per line; blank lines and lines
 starting with `#` are ignored. Everything else is passed as one argument exactly
-as written, so quotes and a trailing `# ...` are taken literally. The init
-script adds `--user=daemon`, `--fwmark=0x40000000` and `--lua-init` for
-`zapret-lib`, `zapret-antidpi` and `zapret-auto`, so the file only needs the
-strategy. After editing it:
+as written, so quotes and a trailing `# ...` are taken literally. It holds only
+the strategy: blobs, filters and desync. The init script passes the options the
+rules depend on, `--user=daemon`, `--qnum=200`, `--fwmark=0x40000000`,
+`--bind-fix4` and `--bind-fix6`, and `--lua-init` for `zapret-lib`,
+`zapret-antidpi` and `zapret-auto`. The queue number and mark are defined once
+in the init script (`QNUM`, `FWMARK`) and reach the rules as nft defines, so
+they cannot drift apart. A line in `nfqws2.conf` that sets one of those five
+options (`--opt` or `--opt=value`) is dropped with a `daemon.warn` message
+naming it, and the service starts with the init script's values. After editing
+it:
 
 ```sh
 service zapret2 restart
 ```
 
-**Ports and queueing.** Edit `rules.nft` and apply it with
-`service zapret2 reload`. The `zapret2_call_ports` set lists the UDP ports, and
-STUN is also recognised by its magic cookie. Packets among the first five of a
+**Ports and queueing.** The `zapret2_call_ports` set lists the UDP ports, and
+STUN is also recognised by its magic cookie. IPv4 and IPv6 are queued alike. Packets among the first five of a
 flow in the original direction (so replies to WAN-initiated flows such as port
 forwards are not queued) are queued to nfqueue 200 after NAT. nfqws2 marks the
 packets it generates with `0x40000000`; they skip the queue and conntrack
 (`notrack` at output priority -401), which would otherwise mark them invalid.
+`service zapret2 reload` reloads the rules without restarting nfqws2.
 
 `zapret2_wan_ifs` names the egress interfaces. The init script, the fw4
 include and the iface hotplug script fill it from the `wan` zone in fw4's state
@@ -358,13 +367,18 @@ is stopped logs and fails without creating the table, and a package upgrade
 does not start a service that was disabled (a disabled one that is still
 running is kept registered with procd, so nfqws2 is not killed by the upgrade).
 
-**IPv6 calls are rejected.** The table answers forwarded IPv6 call traffic to
-the WAN (the ports in `zapret2_v6_ports`, and STUN by magic cookie) with ICMPv6
-`admin-prohibited`, so clients fall back to IPv4 where the desync applies; the
-explicit error makes ICE switch at once. The IPv6 port list leaves out
-590-1400, which would also block DNS-over-QUIC (853), OpenVPN (1194) and
-similar; IPv4 queueing still uses the full `zapret2_call_ports`. Delete the
-`v6_reject` chain to allow IPv6 calls.
+**No site policy.** The package only queues; it does not filter. Rejecting
+IPv6 calls (so clients fall back to IPv4) or any other policy belongs in the
+site's own firewall configuration, for example an fw4 nft include.
+
+**Upgrading from r35 or earlier.** Up to r35 both `/etc/zapret2/nfqws2.conf`
+and `/etc/zapret2/rules.nft` were conffiles, and the rules rejected IPv6 calls.
+An unmodified `nfqws2.conf` is replaced by apk; a modified one is kept (with the
+new default beside it as `nfqws2.conf.apk-new`) and starts as described above,
+with a warning for each `--qnum`, `--fwmark`, `--user`, `--bind-fix4` or
+`--bind-fix6` line. A leftover `/etc/zapret2/rules.nft` is never loaded: `start`
+logs a one-line `daemon.notice` while it exists. Remove it by hand, and move any
+IPv6 policy it carried into the site's firewall.
 
 **Upstream pin and versions.** `openwrt/zapret2/upstream.env` holds the release
 tag and the SHA-256 of its release tarball; the build fails on a mismatch. The

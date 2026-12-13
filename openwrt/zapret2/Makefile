@@ -33,9 +33,11 @@ define Package/zapret2/description
   table of its own that never touches fw4.
 endef
 
+# Only the strategy is a conffile. The queue rules are package mechanics tied to
+# the flags the init script passes, so they live under /usr/share and are
+# replaced on every upgrade.
 define Package/zapret2/conffiles
 /etc/zapret2/nfqws2.conf
-/etc/zapret2/rules.nft
 endef
 
 define Build/Prepare
@@ -61,7 +63,7 @@ define Package/zapret2/install
 	$(INSTALL_BIN) ./files/zapret2.uci-defaults $(1)/etc/uci-defaults/90-zapret2
 	$(INSTALL_DATA) ./files/zapret2.fw4include $(1)/usr/share/zapret2/fw4-include
 	$(INSTALL_DATA) ./files/nfqws2.conf $(1)/etc/zapret2/nfqws2.conf
-	$(INSTALL_DATA) ./files/rules.nft $(1)/etc/zapret2/rules.nft
+	$(INSTALL_DATA) ./files/rules.nft $(1)/usr/share/zapret2/rules.nft
 	$(INSTALL_DATA) ./files/zapret2.keep $(1)/lib/upgrade/keep.d/zapret2
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/zapret-lib.lua $(PKG_BUILD_DIR)/zapret-antidpi.lua \
 		$(PKG_BUILD_DIR)/zapret-auto.lua $(1)/usr/share/zapret2/lua/

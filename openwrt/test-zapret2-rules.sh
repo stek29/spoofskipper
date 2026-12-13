@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Check rules.nft, wrapped as the init script does, with the real nft: syntax,
-# idempotent loading, empty WAN set and that broken files fail validation. Needs nft and, for the load tests,
+# Check rules.nft, wrapped as the init script does (with its queue number and
+# mark defines), with the real nft: syntax, idempotent loading, empty WAN set,
+# no IPv6 call policy, the defines reaching the rules and that broken files fail
+# validation. Needs nft and, for the load tests,
 # network namespaces (sudo on the CI runner).
 set -euo pipefail
 
@@ -43,7 +45,7 @@ fi
 # set, then fill it the way the init script does, and check the other tables.
 cat > "$work/load.sh" <<'LOAD'
 set -eu
-files=$1 zbin=$2 wrapper=$3
+files=$1 zbin=$2 wrapper=$3 other=$4
 nft add table inet fw4
 nft -f "$wrapper"
 nft -f "$wrapper"
@@ -58,6 +60,14 @@ PATH=$zbin:$PATH sh "$files/zapret2-wan-ifs"
 nft list set inet zapret2 zapret2_wan_ifs | grep -q '"wan0"'
 nft list set inet zapret2 zapret2_wan_ifs | grep -q '"pppoe-wan"'
 nft list ruleset | grep -q 'queue flags bypass to 200'
+[ "$(nft list ruleset | grep -c 'meta mark & 0x40000000 ')" = 2 ]
+# Site policy is not the package's: no forward hook, no reject.
+if nft list table inet zapret2 | grep -Eq 'reject|hook forward|ipv6'; then exit 1; fi
+# The init script's values are the only source of the queue number and mark.
+nft -f "$other"
+nft list ruleset | grep -q 'queue flags bypass to 321'
+[ "$(nft list ruleset | grep -c 'meta mark & 0x20000000 ')" = 2 ]
+if nft list ruleset | grep -Eq 'to 200|0x40000000'; then exit 1; fi
 # Deleting our table leaves other tables alone.
 nft delete table inet zapret2
 nft list table inet fw4 >/dev/null
@@ -68,4 +78,5 @@ if ! "${priv[@]}" unshare -n true 2>/dev/null; then
     exit 0
 fi
 RULES_FILE="$files/rules.nft" rules_script > "$work/wrapper.nft"
-"${priv[@]}" unshare -n sh "$work/load.sh" "$files" "$work/zbin" "$work/wrapper.nft"
+RULES_FILE="$files/rules.nft" QNUM=321 FWMARK=0x20000000 rules_script > "$work/other.nft"
+"${priv[@]}" unshare -n sh "$work/load.sh" "$files" "$work/zbin" "$work/wrapper.nft" "$work/other.nft"

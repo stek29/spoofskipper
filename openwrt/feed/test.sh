@@ -70,7 +70,10 @@ cmp "$binaries/zapret2/LICENSE.txt" "$z/usr/share/licenses/zapret2/LICENSE"
 cmp "$repo/openwrt/zapret2/files/quic_initial_dbankcloud_ru.bin" "$z/usr/share/zapret2/files/quic_initial_dbankcloud_ru.bin"
 cmp "$repo/openwrt/zapret2/files/zapret2.init" "$z/etc/init.d/zapret2"
 cmp "$repo/openwrt/zapret2/files/nfqws2.conf" "$z/etc/zapret2/nfqws2.conf"
-cmp "$repo/openwrt/zapret2/files/rules.nft" "$z/etc/zapret2/rules.nft"
+cmp "$repo/openwrt/zapret2/files/rules.nft" "$z/usr/share/zapret2/rules.nft"
+# The rules are package-owned: the strategy is the only file in /etc/zapret2.
+diff <(cd "$z/etc/zapret2" && ls -A) <(echo nfqws2.conf)
+diff <(cut -d' ' -f1 "$z/lib/apk/packages/zapret2.conffiles") <(echo /etc/zapret2/nfqws2.conf)
 cmp "$repo/openwrt/zapret2/files/zapret2-wan-ifs" "$z/usr/libexec/zapret2-wan-ifs"
 cmp "$repo/openwrt/zapret2/files/zapret2.hotplug" "$z/etc/hotplug.d/iface/95-zapret2"
 cmp "$repo/openwrt/zapret2/files/zapret2.fw4include" "$z/usr/share/zapret2/fw4-include"
