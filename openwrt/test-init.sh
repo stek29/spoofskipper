@@ -48,7 +48,7 @@ start_service
 [[ "$(find "$STATE_DIR" "$RUNTIME_DIR" -type d -perm 0700 | wc -l)" -eq 2 ]]
 cat > "$work/expected" <<EXPECTED
 open
-command $CLEANUP -socket $SOCKET -supervise $PROG serve -config-dir $CONFIG_DIR -config $CONFIG_FILE -state-dir $STATE_DIR -socket $SOCKET -measurements-path $RUNTIME_DIR/measurements.json
+command $CLEANUP -socket $SOCKET -supervise $PROG serve -config-dir $CONFIG_DIR -config $CONFIG_FILE -state-dir $STATE_DIR -socket $SOCKET -measurements-path $RUNTIME_DIR/measurements.json -syslog
 file $PROG $CLEANUP
 stdout 1
 stderr 1

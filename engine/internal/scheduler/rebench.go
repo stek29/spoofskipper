@@ -51,6 +51,7 @@ func (s *Scheduler) Rebench(provider, selector string) (int, error) {
 			s.jobs[key] = j
 		}
 		delete(s.held, key)
+		delete(s.probeLogs, key)
 		if d := s.passive[key]; d != nil && !d.until.IsZero() {
 			d.stop("rebench")
 		}

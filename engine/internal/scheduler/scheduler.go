@@ -76,6 +76,7 @@ type Scheduler struct {
 	uplink        *uplinkJob
 	uplinkDown    bool
 	uplinkChecked time.Time
+	probeLogs     map[policy.Key]map[measure.Kind]probeLog
 }
 
 type job struct {
@@ -111,6 +112,7 @@ func New(statePath string, log func(string, map[string]any)) *Scheduler {
 // Configure transfers ownership of client to the scheduler.
 func (s *Scheduler) Configure(ctx context.Context, core Core, client ProbeClient, config render.Config, candidates []policy.Candidate, cfg settings.Settings) error {
 	s.Invalidate()
+	clear(s.probeLogs)
 	clear(s.decisions)
 	if !cfg.ProbesEnabled {
 		if client != nil {
