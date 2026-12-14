@@ -54,6 +54,7 @@ func (s *Scheduler) inspect() {
 			}
 			delete(s.held, key)
 			delete(s.passive, key)
+			delete(s.probeLogs, key)
 			s.samples[key] = policy.NewSample()
 			s.paths[key] = path
 		}

@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"sync"
 	"syscall"
 	"time"
 
@@ -23,29 +22,28 @@ import (
 
 func cmdServe(args []string) error {
 	var options manager.Options
+	var useSyslog bool
 	f := flag.NewFlagSet("serve", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	bindConfigFlags(f, &options.ConfigDir, &options.Config, &options.Diagnostics)
 	f.StringVar(&options.StateDir, "state-dir", "/data", "private runtime state directory")
 	f.StringVar(&options.MeasurementsPath, "measurements-path", "", "measurement checkpoint file (default <state-dir>/measurements.json)")
 	f.StringVar(&options.Socket, "socket", "", "control socket (default <state-dir>/manager.sock)")
+	f.BoolVar(&useSyslog, "syslog", false, "send manager events to local syslog with daemon severity")
 	if err := f.Parse(args); err != nil {
 		return errors.New("invalid serve flags")
 	}
 	if f.NArg() != 0 {
 		return errors.New("serve accepts flags only")
 	}
-	var logMu sync.Mutex
-	options.Log = func(event string, fields map[string]any) {
-		entry := make(map[string]any, len(fields)+1)
-		for k, v := range fields {
-			entry[k] = v
+	logger := &eventLogger{diagnostics: options.Diagnostics, stdout: os.Stdout, stderr: os.Stderr}
+	if useSyslog {
+		if err := logger.openSyslog(); err != nil {
+			return errors.New("cannot connect to local syslog")
 		}
-		entry["event"] = event
-		logMu.Lock()
-		defer logMu.Unlock()
-		_ = json.NewEncoder(os.Stderr).Encode(entry)
+		defer logger.syslog.Close()
 	}
+	options.Log = logger.log
 	s, err := manager.New(options)
 	if err != nil {
 		return errors.New("manager initialization failed")

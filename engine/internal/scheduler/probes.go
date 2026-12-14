@@ -57,10 +57,41 @@ func (s *Scheduler) acceptOrHold(key policy.Key, result measure.Result, now time
 		"latency_ms": result.LatencyMS, "mbps": result.Mbps, "endpoint": result.Endpoint, "status": result.Status,
 		"seconds": result.Seconds, "skipped": result.Skipped, "early_stop": result.EarlyStop,
 	}
-	if !result.OK {
-		s.log("probe_failed", map[string]any{"candidate": key.Tag, "probe": result.Probe, "bytes": result.Bytes})
-	}
+	s.logProbeOutcome(key, result, now)
 	s.log("probe_sample", fields)
+}
+
+const probeLogInterval = 5 * time.Minute
+
+type probeLog struct {
+	lastReport time.Time
+	failures   uint64
+}
+
+// Keep initial failures and recovery visible, but summarize persistent failures
+// at most once per five minutes per candidate/probe. Detailed samples are debug
+// events. This state is bounded by the configured candidates and probe kinds.
+func (s *Scheduler) logProbeOutcome(key policy.Key, result measure.Result, now time.Time) {
+	state := s.probeLogs[key][result.Probe]
+	if result.OK {
+		if !state.lastReport.IsZero() {
+			s.log("probe_recovered", map[string]any{"candidate": key.Tag, "probe": result.Probe, "failures_since_report": state.failures})
+			delete(s.probeLogs[key], result.Probe)
+		}
+		return
+	}
+	state.failures++
+	if state.lastReport.IsZero() || now.Sub(state.lastReport) >= probeLogInterval {
+		s.log("probe_failed", map[string]any{"candidate": key.Tag, "probe": result.Probe, "bytes": result.Bytes, "failures_since_report": state.failures})
+		state.lastReport, state.failures = now, 0
+	}
+	if s.probeLogs == nil {
+		s.probeLogs = make(map[policy.Key]map[measure.Kind]probeLog)
+	}
+	if s.probeLogs[key] == nil {
+		s.probeLogs[key] = make(map[measure.Kind]probeLog)
+	}
+	s.probeLogs[key][result.Probe] = state
 }
 
 func (s *Scheduler) checkUplink(now time.Time) {

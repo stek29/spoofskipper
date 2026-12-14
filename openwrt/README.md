@@ -156,6 +156,13 @@ payloads. Native cache paths and required offline resource seeds remain the
 profile's responsibility. The manager recovery journal alone does not provide
 offline copies of every remote startup resource.
 
+The service sends manager events directly to syslog as `spoofskipper`, using
+`daemon.info`, `daemon.warn` or `daemon.err` as appropriate (`logread -e
+spoofskipper`). Successful probe samples are omitted; persistent probe failures
+are summarized at most every five minutes per candidate/probe, with initial
+failure and recovery events retained. Retention and forwarding follow OpenWrt's
+system logging configuration; the package does not create its own log file.
+
 ## Persistent FakeIP routing
 
 FakeIP destinations must remain unreachable through ordinary WAN routing when

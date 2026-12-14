@@ -30,7 +30,7 @@ start_service() {
 	procd_set_param command "$CLEANUP" -socket "$SOCKET" -supervise "$PROG" serve \
 		-config-dir "$CONFIG_DIR" -config "$CONFIG_FILE" \
 		-state-dir "$STATE_DIR" -socket "$SOCKET" \
-		-measurements-path "$RUNTIME_DIR/measurements.json"
+		-measurements-path "$RUNTIME_DIR/measurements.json" -syslog
 	# Re-registering the service after an APK upgrade detects replaced binaries.
 	procd_set_param file "$PROG" "$CLEANUP"
 	procd_set_param stdout 1

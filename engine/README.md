@@ -19,6 +19,17 @@ fails. The activation marker supports recovery on restart.
 The manager runs policy and scheduled probes through in-process outbound
 dialers and stores measurement state under `/data`.
 
+Manager events are JSON with a `level` field: normal lifecycle and selector
+events are info, probe failures and uplink outages are warnings, and operational
+failures are errors. Console output sends info to stdout and warnings/errors to
+stderr. `serve -syslog` sends events to the local daemon facility with their
+actual severity; the OpenWrt service enables this automatically.
+Individual probe samples and discarded results require `-diagnostics` and use
+debug severity. Without diagnostics, a probe failure is logged immediately,
+continued failures are counted in a report at most every five minutes per
+candidate/probe, and recovery is logged once. Status and measurement checkpoints
+still receive every accepted result. Diagnostics can expose private data.
+
 Cold startup prepares the outbound graph before downloading missing rule sets
 and Clash UI assets. A temporary core starts the configured outbounds and their
 DNS dependencies without client listeners or TUN. It tests the configured
