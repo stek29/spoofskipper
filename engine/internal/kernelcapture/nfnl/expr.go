@@ -13,7 +13,7 @@ import (
 // for submission and decoded from a kernel dump, so equal rules marshal to
 // equal bytes regardless of attribute order or fields the kernel adds.
 type Expr struct {
-	Name string // meta payload cmp bitwise lookup immediate counter objref range
+	Name string // meta payload cmp bitwise lookup dynset immediate counter objref range
 	Reg  uint32
 	Key  uint32 // meta key, payload base, cmp/range op, verdict code, object type
 	Set  bool   // meta: store the register instead of loading it
@@ -46,6 +46,9 @@ func Cmp(op uint32, data []byte) Expr { return Expr{Name: "cmp", Reg: 1, Key: op
 func Bitwise(n uint32, mask, xor []byte) Expr {
 	return Expr{Name: "bitwise", Reg: 1, Len: n, A: mask, B: xor}
 }
+
+// Update refreshes an existing element or inserts it with the set default TTL.
+func Update(set string) Expr { return Expr{Name: "dynset", Reg: 1, Key: 1, Str: set} }
 func Lookup(set string) Expr { return Expr{Name: "lookup", Reg: 1, Str: set} }
 func Verdict(code int32, chain string) Expr {
 	return Expr{Name: "immediate", Key: uint32(code), Str: chain}
@@ -74,6 +77,8 @@ func (e Expr) marshal() []netlink.Attribute {
 		a = []netlink.Attribute{at(1, be32(e.Reg)), at(2, be32(e.Key)), data(3, e.A)}
 	case "bitwise":
 		a = []netlink.Attribute{at(1, be32(e.Reg)), at(2, be32(e.Reg)), at(3, be32(e.Len)), data(4, e.A), data(5, e.B)}
+	case "dynset":
+		a = []netlink.Attribute{at(1, str(e.Str)), at(3, be32(e.Key)), at(4, be32(e.Reg))}
 	case "lookup":
 		a = []netlink.Attribute{at(1, str(e.Str)), at(2, be32(e.Reg))}
 	case "immediate":
@@ -173,6 +178,22 @@ func decodeExpr(name string, body []byte) (Expr, error) {
 				e.A = decodeValue(v)
 			case 5:
 				e.B = decodeValue(v)
+			}
+		case "dynset":
+			switch n {
+			case 1:
+				e.Str = cstr(v)
+			case 3:
+				e.Key = u32(v)
+			case 4:
+				e.Reg = u32(v)
+			case 6, 9:
+				if be(v) != 0 {
+					return e, errors.New("unexpected dynset timeout or flags")
+				}
+			case 8: // alignment padding
+			default:
+				return e, errors.New("unexpected dynset attribute")
 			}
 		case "lookup":
 			switch n {

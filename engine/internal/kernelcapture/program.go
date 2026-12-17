@@ -54,6 +54,7 @@ type program struct {
 	verified              [32]byte
 	output                bool
 	expected              map[string]setSpec
+	flows                 map[string]nfnl.SetDef
 	named                 map[string]string
 	token                 string
 	rules                 []string // labels of classify rules, in order
@@ -472,7 +473,14 @@ func build(plan *capture.Plan, table, token string) (*program, []nfnl.Op, error)
 				if err != nil {
 					return nil, nil, err
 				}
-				if err := p.rule(append([]frag{dst}, terms...), steer); err != nil {
+				scope := append([]frag{dst}, terms...)
+				if m.NFTExtra != nil {
+					if err := p.flowRules(scope, v4, m.NFTExtra, steer); err != nil {
+						return nil, nil, err
+					}
+					continue
+				}
+				if err := p.rule(scope, steer); err != nil {
 					return nil, nil, err
 				}
 			}

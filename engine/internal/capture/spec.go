@@ -250,7 +250,7 @@ func parseMatch(raw any, where string) (Match, error) {
 	if !ok || len(obj) == 0 {
 		return Match{}, fmt.Errorf("%s must be a non-empty object", where)
 	}
-	if err := objectFields(obj, where, "network", "port", "port_range"); err != nil {
+	if err := objectFields(obj, where, "network", "port", "port_range", "nft_extra"); err != nil {
 		return Match{}, err
 	}
 	var m Match
@@ -262,6 +262,12 @@ func parseMatch(raw any, where string) (Match, error) {
 	}
 	var err error
 	m.Ports, err = parsePorts(obj, where)
+	if extra, present := obj["nft_extra"]; present && err == nil {
+		if m.Network != "udp" || len(m.Ports) != 1 || m.Ports[0].First != m.Ports[0].Last {
+			return Match{}, fmt.Errorf("%s.nft_extra requires UDP and one destination port", where)
+		}
+		m.NFTExtra, err = parseNFTExtra(extra, where+".nft_extra")
+	}
 	return m, err
 }
 
@@ -340,6 +346,9 @@ func Parse(raw any) (*Spec, error) {
 				m, err := parseMatch(item, fmt.Sprintf("%s.match[%d]", where, j))
 				if err != nil {
 					return nil, err
+				}
+				if m.NFTExtra != nil && spec.Kernel == nil {
+					return nil, fmt.Errorf("%s: nft_extra requires capture.kernel", where)
 				}
 				rule.Match = append(rule.Match, m)
 			}

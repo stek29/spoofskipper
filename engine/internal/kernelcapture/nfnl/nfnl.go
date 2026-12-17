@@ -59,6 +59,7 @@ const (
 	hookNum, hookPrio                                           = 1, 2
 	ruleTable, ruleChain, ruleHandle, ruleExprs, ruleUserdata   = 1, 2, 3, 4, 7
 	setTable, setName, setFlags, setKeyType, setKeyLen          = 1, 2, 3, 4, 5
+	setDesc, setDescSize                                        = 9, 1
 	setID, setTimeout, setUserdata                              = 10, 11, 13
 	elemListTable, elemListSet, elemListElems                   = 1, 2, 3
 	elemKey, elemFlags, elemTimeout, elemExpiration             = 1, 3, 4, 5
@@ -75,6 +76,7 @@ const (
 	elemIntervalEnd = 1
 	setInterval     = 4
 	setTimeoutFlag  = 0x10
+	SetEval         = 0x20
 	ruleCommentTLV  = 0 // NFTNL_UDATA_RULE_COMMENT
 	tableCommentTLV = 0 // NFTNL_UDATA_TABLE_COMMENT
 )
@@ -197,11 +199,12 @@ func AddCounter(table, name string) Op {
 // SetDef declares a named set. TimeoutMs is the default element lifetime of a
 // timeout set.
 type SetDef struct {
-	Name      string
-	KeyType   uint32
-	KeyLen    uint32
-	Interval  bool
-	TimeoutMs uint64
+	Name        string
+	KeyType     uint32
+	KeyLen      uint32
+	Interval    bool
+	TimeoutMs   uint64
+	DynamicSize uint32
 }
 
 // The kernel requires a transaction-unique set id on creation.
@@ -211,6 +214,10 @@ func AddSet(table string, s SetDef) Op {
 	var flags uint32
 	a := []netlink.Attribute{at(setTable, str(table)), at(setName, str(s.Name)),
 		at(setKeyType, be32(s.KeyType)), at(setKeyLen, be32(s.KeyLen)), at(setID, be32(nextSetID.Add(1)))}
+	if s.DynamicSize != 0 {
+		flags |= SetEval
+		a = append(a, nest(setDesc, at(setDescSize, be32(s.DynamicSize))))
+	}
 	if s.Interval {
 		flags |= setInterval
 	}

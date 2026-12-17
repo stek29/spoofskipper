@@ -2,8 +2,8 @@
 
 `capture` is one explicit list that the engine expands twice: into sing-box
 route rules and, with a `kernel` block, into the Linux nftables classifier
-that steers matching packets into the TUN. Both come from the same rules, so
-they cannot drift apart.
+that steers matching packets into the TUN. They share destination and transport conditions. An explicit
+`nft_extra` block can narrow which UDP flows enter the TUN.
 
 ```jsonnet
 capture: {
@@ -63,6 +63,51 @@ Nothing is subtracted from a set: whatever it lists, private and
 special-purpose ranges included, is captured in sing-box and in the
 classifier. Use `exclude_source` for exceptions. Exclusions apply to the set
 (with its own transport restrictions) regardless of `match`.
+
+## Learning UDP flows from a handshake
+
+Place `nft_extra` on a match with `network: 'udp'` and one destination port.
+The example uses a STUN Binding request with a 53-byte USERNAME as its first
+attribute and a colon after the 48-byte peer fragment. Other applications can
+use the same layout. Choose a destination set that excludes local networks.
+
+```jsonnet
+{
+  rule_set: 'voice-destinations',
+  outbound: 'proxy_anthropic',
+  match: [{
+    network: 'udp', port: 3478,
+    nft_extra: {
+      payload: [
+        { offset: 0,  hex: '0001' },
+        { offset: 4,  hex: '2112a442' },
+        { offset: 20, hex: '00060035' },
+        { offset: 72, hex: '3a' },
+      ],
+      flow_timeout: '90s',
+    },
+  }],
+}
+```
+
+The kernel requires all byte comparisons on the same datagram. Offsets count
+from the first byte after the UDP header. Specify 1–16 checks, each with a
+byte offset of 0–247 and 1–16 hex-encoded bytes. A short packet fails the
+check. The timeout must be a whole number of seconds from 1s through 1h.
+This option requires `capture.kernel`.
+
+A match captures that first datagram and learns the directional UDP tuple
+(source and destination addresses and ports). Further packets on the tuple
+refresh the idle timeout, even when the payload changes. Each compiled
+alternative and address family has its own set of up to 128 flows. A plan
+may have up to 64 such sets. When full, the set admits no new flows until
+space becomes available. Replacing the classifier clears learned flows.
+
+**Routing scope:** sing-box sees only the usual inbound, destination set,
+transport and port. Any matching traffic already entering the TUN through
+another path can also select this outbound. Avoid overlapping TUN routes
+to different outbounds on that port. The fingerprint is a routing hint and
+provides no authentication.
 
 ## Generated route rules
 

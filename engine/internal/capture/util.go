@@ -67,13 +67,13 @@ func mergeRanges(ranges []PortRange) []PortRange {
 }
 
 func (m Match) equal(o Match) bool {
-	return m.Network == o.Network && slices.Equal(m.Ports, o.Ports)
+	return m.Network == o.Network && slices.Equal(m.Ports, o.Ports) && m.NFTExtra.equal(o.NFTExtra)
 }
 
 // expand makes the implicit network of a port-only match explicit.
 func (m Match) expand() []Match {
 	if m.Network == "" && len(m.Ports) > 0 {
-		return []Match{{"tcp", m.Ports}, {"udp", m.Ports}}
+		return []Match{{Network: "tcp", Ports: m.Ports}, {Network: "udp", Ports: m.Ports}}
 	}
 	return []Match{m}
 }
@@ -93,7 +93,7 @@ func (m Match) intersect(o Match) (Match, bool) {
 	case o.Ports == nil:
 		return m, true
 	}
-	out := Match{Network: m.Network, Ports: []PortRange{}}
+	out := Match{Network: m.Network, Ports: []PortRange{}, NFTExtra: o.NFTExtra}
 	for _, a := range m.Ports {
 		for _, b := range o.Ports {
 			if lo, hi := max(a.First, b.First), min(a.Last, b.Last); lo <= hi {

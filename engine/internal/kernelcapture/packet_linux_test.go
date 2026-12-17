@@ -101,6 +101,12 @@ func TestPacketPath(t *testing.T) {
 	first.Destination = append(first.Destination, netip.MustParsePrefix("192.0.2.128/26"))
 	first.ExcludeSource = []netip.Prefix{netip.MustParsePrefix("10.77.0.3/32")}
 	p := &capture.Plan{Interface: "testtun", Digest: "first", Host: capture.Host{IngressInterfaces: []string{"lan"}, Output: true, Mark: 256, Mask: 0xf00, BypassMark: 0x10000, Table: 7013, Priority: 1300}, Rules: []capture.Rule{first, alt("198.51.100.0/24", "tcp", 12345, 12345), alt("2001:db8:77::/64", "udp", 15000, 15000)}}
+	voice := alt("203.0.113.0/24", "udp", 3478, 3478)
+	voice.Destination = append(voice.Destination, netip.MustParsePrefix("2001:db8:88::/64"))
+	voice.Match[0].NFTExtra = &capture.NFTExtra{FlowTimeout: 2 * time.Second, Payload: []capture.PayloadCheck{
+		{Offset: 0, Bytes: []byte{0, 1}}, {Offset: 4, Bytes: []byte{0x21, 0x12, 0xa4, 0x42}}, {Offset: 20, Bytes: []byte{0, 6, 0, 53}}, {Offset: 72, Bytes: []byte{':'}},
+	}}
+	p.Rules = append(p.Rules, voice)
 	socket := filepath.Join(t.TempDir(), "sock")
 	b := New(socket)
 	if err := b.Sync(ctx, p); err != nil {
@@ -116,7 +122,12 @@ if src!='-': s.bind((src,0))
 s.settimeout(.03)
 if net=='ext': s.setsockopt(socket.IPPROTO_IPV6,59,bytes(8))
 if net=='frag': s.setsockopt(socket.IPPROTO_IP,10,0)
-if net!='tcp': s.sendto(b'F'*4000 if net=='frag' else b'packet-lab',(dst,int(port)))
+if net in ('ice','other','media','short'):
+ s.bind(('::' if af==socket.AF_INET6 else '0.0.0.0',42001 if net=='other' else 42000))
+ handshake=bytes.fromhex('0001003c2112a442')+bytes(12)+bytes.fromhex('00060035')+b'a'*48+b':abcd'+bytes(3)
+ payload={'ice':handshake, 'short':handshake[:72]}.get(net,b'media')
+ s.sendto(payload,(dst,int(port)))
+elif net!='tcp': s.sendto(b'F'*4000 if net=='frag' else b'packet-lab',(dst,int(port)))
 else: s.connect_ex((dst,int(port)))`
 	packet := func(ns, dst, port, net, src string, mark uint32, want bool, translated ...string) {
 		t.Helper()
@@ -193,10 +204,21 @@ else: s.connect_ex((dst,int(port)))`
 	}
 	packet("lanns", "192.0.2.15", "10005", "frag", "-", 0, true)
 	packet("lanns", "2001:db8:77::2", "15000", "ext", "-", 0, true)
+	for _, dst := range []string{"203.0.113.5", "2001:db8:88::1"} {
+		packet("lanns", dst, "3478", "short", "-", 0, false)
+		packet("lanns", dst, "3478", "media", "-", 0, false)
+		packet("lanns", dst, "3478", "ice", "-", 0, true)
+		packet("lanns", dst, "3478", "other", "-", 0, false)
+		packet("lanns", dst, "3478", "media", "-", 0, true)
+	}
+	cmd("nft", "list", "table", "inet", b.owner.Lease().TableName(b.slot))
 	originalSlot := b.slot
 	if err := b.Sync(ctx, p); err != nil || b.slot != originalSlot || b.Packets == 0 {
 		t.Fatalf("unnecessary replacement or missing counters: %v", err)
 	}
+	packet("lanns", "2001:db8:88::1", "3478", "media", "-", 0, true)
+	time.Sleep(2200 * time.Millisecond)
+	packet("lanns", "2001:db8:88::1", "3478", "media", "-", 0, false)
 	if err := recovery.Cleanup(ctx, socket); err != nil {
 		t.Fatal(err)
 	}
