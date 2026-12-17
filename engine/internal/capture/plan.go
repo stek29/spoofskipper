@@ -24,8 +24,9 @@ type PortRange struct{ First, Last uint16 }
 // Ports are a union of inclusive ranges (nil: any port) and require a Network
 // in plans; a capture match may omit the Network, meaning tcp and udp.
 type Match struct {
-	Network string
-	Ports   []PortRange
+	Network  string
+	Ports    []PortRange
+	NFTExtra *NFTExtra `json:",omitempty"`
 }
 
 // Rule is one destination group of a capture rule: Destination is the union

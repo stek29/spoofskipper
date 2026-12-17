@@ -192,7 +192,7 @@ func setGroups(rule object) ([]group, error) {
 	}
 	var out []group
 	for _, n := range networks {
-		out = append(out, group{dst, Match{n, ports}})
+		out = append(out, group{dst, Match{Network: n, Ports: ports}})
 	}
 	return out, nil
 }

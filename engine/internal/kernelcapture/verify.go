@@ -88,8 +88,15 @@ func (p *program) verify(inv *nfnl.Inventory, live bool) error {
 	}
 
 	seen, lease, ingress := 0, false, false
+	flows := 0
 	for _, s := range inv.Sets {
 		switch {
+		case s.Flags&nfnl.SetEval != 0:
+			want, ok := p.flows[s.Name]
+			if !ok || s.Flags != nfnl.SetEval|setTimeout || s.KeyType != want.KeyType || s.KeyLn != want.KeyLen || s.Size != want.DynamicSize || s.TimeoutMs != want.TimeoutMs {
+				return errors.New("incorrect dynamic capture set")
+			}
+			flows++
 		case live && s.Name == "lease":
 			if lease || s.KeyType != nfnl.TypeNFProto || s.KeyLn != 1 || s.Flags != setTimeout || s.TimeoutMs != leaseMs || len(s.Elems) != 2 {
 				return errors.New("invalid live capture lease")
@@ -138,7 +145,7 @@ func (p *program) verify(inv *nfnl.Inventory, live bool) error {
 	if live && (!lease || !ingress) {
 		return errors.New("live capture hooks incomplete")
 	}
-	if seen != len(p.expected) {
+	if seen != len(p.expected) || flows != len(p.flows) {
 		return errors.New("staged nft set missing")
 	}
 
@@ -216,6 +223,8 @@ func inventoryDigest(inv *nfnl.Inventory) [32]byte {
 		hashField(h, binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, s.KeyType), s.KeyLn), s.Flags))
 		hashField(h, binary.BigEndian.AppendUint64(nil, s.TimeoutMs))
 		switch {
+		case s.Flags&nfnl.SetEval != 0:
+			hashField(h, binary.BigEndian.AppendUint32(nil, s.Size))
 		case s.Flags&setIntervals != 0:
 			if set, err := observedRanges(slices.Clone(s.Elems)); err == nil {
 				for _, r := range set.Ranges() {

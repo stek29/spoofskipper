@@ -404,6 +404,10 @@ rule of the set both match. Omit `match` to capture all transports and ports.
 `exclude_outbound` (default `direct`). The captured TUN is `capture.inbound`
 (default `tun`).
 
+For UDP on one destination port, [`match[].nft_extra`](internal/capture/README.md#learning-udp-flows-from-a-handshake)
+can restrict kernel capture to flows learned from matching payload bytes.
+The sing-box rule still covers the full destination and port scope inside the TUN.
+
 The generated rules form one ordered block, source exclusions first, ahead of
 every terminal route rule: only leading `sniff`, `resolve` and `route-options`
 rules precede it, so the template's `hijack-dns`, `ip_is_private` and fallback

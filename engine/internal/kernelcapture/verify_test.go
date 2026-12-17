@@ -5,6 +5,7 @@ package kernelcapture
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stek29/spoofskipper/engine/internal/capture"
 	"github.com/stek29/spoofskipper/engine/internal/kernelcapture/nfnl"
@@ -74,5 +75,41 @@ func TestIngressSetOrderInVerification(t *testing.T) {
 				t.Fatalf("digest equality, want %v", tc.equal)
 			}
 		})
+	}
+}
+
+func TestFlowSetVerification(t *testing.T) {
+	plan := &capture.Plan{Host: capture.Host{IngressInterfaces: []string{"lan"}, Mark: 1, Mask: 1}, Rules: []capture.Rule{{
+		Destination: prefixes("192.0.2.0/24"),
+		Match: []capture.Match{{Network: "udp", Ports: []capture.PortRange{{First: 3478, Last: 3478}}, NFTExtra: &capture.NFTExtra{
+			FlowTimeout: 90 * time.Second, Payload: []capture.PayloadCheck{{Offset: 4, Bytes: []byte{0x21, 0x12, 0xa4, 0x42}}},
+		}}},
+	}}}
+	p, _, err := build(plan, "test", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := liveInventory(t, p, "lan")
+	if p.verify(inv, true) == nil {
+		t.Fatal("missing flow set accepted")
+	}
+	inv.Sets = append(inv.Sets, nfnl.SetInfo{Name: "flows0", KeyType: 7<<12 | 7<<6 | 13, KeyLn: 12, Size: 128, Flags: nfnl.SetEval | setTimeout, TimeoutMs: 90000})
+	if err := p.verify(inv, true); err != nil {
+		t.Fatal(err)
+	}
+	digest := inventoryDigest(inv)
+	flow := &inv.Sets[len(inv.Sets)-1]
+	flow.Elems = []nfnl.ElemInfo{{Key: make([]byte, 12)}}
+	if digest != inventoryDigest(inv) {
+		t.Fatal("learned flow changed policy digest")
+	}
+	flow.Size++
+	if digest == inventoryDigest(inv) || p.verify(inv, true) == nil {
+		t.Fatal("flow set capacity drift undetected")
+	}
+	flow.Size--
+	flow.TimeoutMs++
+	if digest == inventoryDigest(inv) || p.verify(inv, true) == nil {
+		t.Fatal("flow lifetime drift undetected")
 	}
 }

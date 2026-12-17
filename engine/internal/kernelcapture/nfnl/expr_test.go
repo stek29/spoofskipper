@@ -12,7 +12,7 @@ import (
 func TestExprRoundTrip(t *testing.T) {
 	exprs := []Expr{
 		MetaLoad(MetaNFProto), Cmp(CmpEq, []byte{2}), Payload(BaseNetwork, 16, 4),
-		Bitwise(4, []byte{255, 255, 255, 0}, make([]byte, 4)), Lookup("s1"),
+		Bitwise(4, []byte{255, 255, 255, 0}, make([]byte, 4)), Lookup("s1"), Update("flows"),
 		Range(0, []byte{0, 10}, []byte{0, 20}), Counter(), ObjRef(1, "captured"),
 		MetaStore(MetaMark), Verdict(VerdictRet, ""), Verdict(VerdictJump, "classify"),
 	}

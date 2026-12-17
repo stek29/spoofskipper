@@ -183,6 +183,7 @@ type Chain struct {
 type SetInfo struct {
 	Name           string
 	KeyType, KeyLn uint32
+	Size           uint32
 	Flags          uint32
 	TimeoutMs      uint64
 	Elems          []ElemInfo
@@ -344,6 +345,15 @@ func read(c *netlink.Conn, name string) (*Inventory, error) {
 				s.KeyType = uint32(be(v))
 			case setKeyLen:
 				s.KeyLn = uint32(be(v))
+			case setDesc:
+				desc, err := netlink.NewAttributeDecoder(v)
+				if err == nil {
+					for desc.Next() {
+						if desc.Type() == setDescSize {
+							s.Size = uint32(be(desc.Bytes()))
+						}
+					}
+				}
 			case setTimeout:
 				s.TimeoutMs = be(v)
 			}
@@ -356,6 +366,10 @@ func read(c *netlink.Conn, name string) (*Inventory, error) {
 		}
 	}
 	for i := range inv.Sets {
+		// Learned flow keys are volatile runtime state, never policy.
+		if inv.Sets[i].Flags&SetEval != 0 {
+			continue
+		}
 		body := attrs(at(elemListTable, str(name)), at(elemListSet, str(inv.Sets[i].Name)))
 		if msgs, err = dump(c, msgGetSetElem, body); err != nil {
 			return nil, err

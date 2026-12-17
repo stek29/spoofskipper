@@ -215,3 +215,54 @@ func TestKernelPlanSourceExclusion(t *testing.T) {
 		}
 	}
 }
+
+func TestNFTExtraOnlyNarrowsKernelAdmission(t *testing.T) {
+	cfg, err := render.Decode([]byte(`{
+ "capture":{"kernel":{"ingress_interfaces":["lan"],"mark":4,"mask":4,"table":180,"priority":1200},
+ "rules":[{"rule_set":"voice","outbound":"proxy","match":[{"network":"udp","port":3478,
+ "nft_extra":{"payload":[{"offset":4,"hex":"2112a442"}],"flow_timeout":"90s"}}]}]},
+ "inbounds":[{"type":"tun","tag":"tun","interface_name":"sstun","stack":"system","dns_mode":"disabled"}],
+ "outbounds":[{"type":"direct","tag":"direct"},{"type":"direct","tag":"proxy"}],
+ "route":{"rule_set":[{"type":"inline","tag":"voice","rules":[{"ip_cidr":"192.0.2.0/24","network":"udp","port_range":["3400:3500"]}]}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := render.ApplyCapture(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := RuntimeContext(t.Context(), true)
+	prepared, err := PrepareConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := prepared.CapturePlan()
+	if len(plan.Rules) != 1 || len(plan.Rules[0].Match) != 1 || plan.Rules[0].Match[0].NFTExtra == nil {
+		t.Fatal("port intersection lost payload predicate")
+	}
+	opts := prepared.Options()
+	opts.Inbounds = nil
+	core, err := Start(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	rules := service.FromContext[adapter.Router](core.Context()).Rules()
+	if len(rules) != 1 {
+		t.Fatalf("expected one TUN rule, got %d", len(rules))
+	}
+	for _, tc := range []struct {
+		network, dst string
+		port         uint16
+		want         bool
+	}{
+		{"udp", "192.0.2.1", 3478, true},
+		{"tcp", "192.0.2.1", 3478, false},
+		{"udp", "192.0.2.1", 3479, false},
+		{"udp", "198.51.100.1", 3478, false},
+	} {
+		meta := adapter.InboundContext{Inbound: "tun", Network: tc.network, Destination: M.Socksaddr{Addr: netip.MustParseAddr(tc.dst), Port: tc.port}}
+		if rules[0].Match(&meta) != tc.want {
+			t.Errorf("unexpected TUN match for %+v", tc)
+		}
+	}
+}
