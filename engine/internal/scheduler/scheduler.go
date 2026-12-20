@@ -249,7 +249,7 @@ func (s *Scheduler) drain(closeClient bool) {
 		<-j.done
 		s.rearm(key, j.kind)
 		if j.rotated {
-			s.rotation[s.candidates[key].Provider] = j.previousRotation
+			s.rotation[s.candidates[key].ProbeProvider()] = j.previousRotation
 		}
 	}
 	if s.uplink != nil {
@@ -304,12 +304,12 @@ func (s *Scheduler) checkpoint(now time.Time, force bool) {
 	interrupted := make([]policy.Interruption, 0, len(s.jobs)+len(s.held))
 	for key, j := range s.jobs {
 		interrupted = append(interrupted, policy.Interruption{
-			Test: policy.Test{Key: key, Probe: j.kind}, Provider: s.candidates[key].Provider,
+			Test: policy.Test{Key: key, Probe: j.kind}, Provider: s.candidates[key].ProbeProvider(),
 		})
 	}
 	for key, result := range s.held {
 		interrupted = append(interrupted, policy.Interruption{
-			Test: policy.Test{Key: key, Probe: result.Probe}, Provider: s.candidates[key].Provider,
+			Test: policy.Test{Key: key, Probe: result.Probe}, Provider: s.candidates[key].ProbeProvider(),
 		})
 	}
 	err := s.store.Checkpoint(now, policy.CheckpointState{

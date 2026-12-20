@@ -45,6 +45,8 @@ type CandidateStatus struct {
 	DeferredUntil       time.Time                  `json:"throughput_deferred_until,omitzero"`
 	ThroughputDeferrals uint64                     `json:"throughput_deferrals,omitempty"`
 	Tag                 string                     `json:"tag"`
+	ProviderGroups      []string                   `json:"provider_groups,omitempty"`
+	ProbeGroup          string                     `json:"probe_group,omitempty"`
 	Provider            string                     `json:"provider"`
 	Health              policy.Health              `json:"health"`
 	Score               *float64                   `json:"score,omitempty"`
@@ -93,6 +95,7 @@ func (s *Scheduler) Snapshot(now time.Time) Snapshot {
 			Running: s.jobs[key].kind, PathAvailable: s.paths[key] != "", Via: s.pathEdges(key.Tag),
 			Shortlisted: shortlisted[key], Rotating: rotating[key], RotationPool: s.paths[key] != "" && sample.Health == policy.Healthy && !active[key.Tag] && !shortlisted[key],
 			RoutineDue: s.routineDue(key, now, active[key.Tag], shortlisted[key], rotating[key]), Requested: s.requestedStatus(key, now),
+			ProviderGroups: slices.Clone(s.candidates[key].Groups), ProbeGroup: s.candidates[key].ProbeGroup,
 			Tag: key.Tag, Provider: s.candidates[key].Provider, Health: sample.Health,
 			Last: maps.Clone(sample.Last), Outcomes: maps.Clone(sample.Outcomes),
 		}

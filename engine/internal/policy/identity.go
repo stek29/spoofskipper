@@ -17,10 +17,12 @@ type Key struct {
 }
 
 type Candidate struct {
-	Key      Key
-	Outbound map[string]any
-	Provider string
-	Weight   float64
+	Key        Key
+	Outbound   map[string]any
+	Provider   string
+	Groups     []string
+	ProbeGroup string
+	Weight     float64
 }
 
 func NewCandidate(outbound map[string]any, provider string, weight float64) (Candidate, error) {
@@ -28,7 +30,15 @@ func NewCandidate(outbound map[string]any, provider string, weight float64) (Can
 	if err != nil {
 		return Candidate{}, err
 	}
-	return Candidate{key, outbound, provider, weight}, nil
+	return Candidate{Key: key, Outbound: outbound, Provider: provider, Weight: weight}, nil
+}
+
+// ProbeProvider is the single shortlist and rotation bucket for this leaf.
+func (c Candidate) ProbeProvider() string {
+	if c.ProbeGroup != "" {
+		return c.ProbeGroup
+	}
+	return c.Provider
 }
 
 // SampleKey hashes the config definition independently of the live traffic path.

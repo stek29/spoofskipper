@@ -59,6 +59,7 @@ type Settings struct {
 	ProbesEnabled              bool                          `json:"probes_enabled"`
 	ManagedSelectors           []string                      `json:"managed_selectors"`
 	ProviderWeights            map[string]float64            `json:"provider_weights"`
+	ProviderGroups             []ProviderGroup               `json:"provider_groups,omitempty"`
 	OutboundProviders          map[string]string             `json:"outbound_providers"`
 	SelectorProviderWeights    map[string]map[string]float64 `json:"selector_provider_weights"`
 	SelectorPriorities         map[string][][]string         `json:"selector_priorities"`
@@ -125,16 +126,23 @@ func defaults() Settings {
 	}
 }
 
-func (s Settings) WeightFor(selector, provider string, fallback float64) float64 {
-	if weight, ok := s.SelectorProviderWeights[selector][provider]; ok {
-		return weight
-	}
-	return fallback
+func (s Settings) ProviderWeight(provider string, groups []string) float64 {
+	weight, _ := weightFor(s.ProviderWeights, provider, groups, 1)
+	return weight
+}
+
+func (s Settings) WeightFor(selector, provider string, groups []string, fallback float64) (float64, bool) {
+	return weightFor(s.SelectorProviderWeights[selector], provider, groups, fallback)
 }
 
 func (s Settings) ShortlistFor(provider string) int {
 	if size, ok := s.ProviderShortlistSizes[provider]; ok {
 		return size
+	}
+	if base, _ := s.groupBase(provider); base != "" {
+		if size, ok := s.ProviderShortlistSizes[base]; ok {
+			return size
+		}
 	}
 	return s.ShortlistSize
 }
@@ -142,6 +150,11 @@ func (s Settings) ShortlistFor(provider string) int {
 func (s Settings) RotationFor(provider string) float64 {
 	if seconds, ok := s.ProviderRotationSeconds[provider]; ok {
 		return seconds
+	}
+	if base, _ := s.groupBase(provider); base != "" {
+		if seconds, ok := s.ProviderRotationSeconds[base]; ok {
+			return seconds
+		}
 	}
 	return s.ThroughputRotationSeconds
 }
@@ -278,8 +291,20 @@ func (s Settings) validate(hasDashboard bool) error {
 			return errInvalid
 		}
 	}
+	seenGroups := make(map[string]bool)
+	for _, group := range s.ProviderGroups {
+		if seenGroups[group.Name] {
+			return errInvalid
+		}
+		seenGroups[group.Name] = true
+	}
+	for _, group := range s.ProviderGroups {
+		if seenGroups[group.Provider] {
+			return errInvalid
+		}
+	}
 	for tag, provider := range s.OutboundProviders {
-		if tag == "" || provider == "" {
+		if tag == "" || provider == "" || seenGroups[provider] {
 			return errInvalid
 		}
 	}

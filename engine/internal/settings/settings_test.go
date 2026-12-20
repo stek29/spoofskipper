@@ -22,7 +22,9 @@ func TestParseSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	skip, evidence, maxBytes := s.ThroughputBytes()
-	if s.WeightFor("choice", "a", 2) != 1.4 || s.WeightFor("other", "a", 2) != 2 ||
+	weight, override := s.WeightFor("choice", "a", nil, 2)
+	other, changed := s.WeightFor("other", "a", nil, 2)
+	if weight != 1.4 || !override || other != 2 || changed ||
 		s.ShortlistFor("a") != 0 || s.RotationFor("a") != 100.5 ||
 		skip != 4<<20 || evidence != 16<<20 || maxBytes != 32<<20 {
 		t.Fatal("configured values or defaults were not retained")
@@ -89,5 +91,64 @@ func TestEgressPolicyValidation(t *testing.T) {
 	}
 	if Defaults().Egress.SystemRouting() {
 		t.Fatal("defaults carry no egress policy")
+	}
+}
+
+func TestProviderGroupPrecedence(t *testing.T) {
+	cfg, err := parseFixture(t, `{
+	  "provider_groups": [
+	    {"name": "country", "provider": "base", "tag_regex": "🇹🇷"},
+	    {"name": "outside", "provider": "base", "tag_regex": "🇹🇷|🇰🇿"},
+	    {"name": "region", "tag_regex": "🇹🇷|🇫🇮"}
+	  ],
+	  "provider_weights": {"base": 2, "outside": 3, "region": 4},
+	  "selector_provider_weights": {"video": {"base": 5, "country": 6, "outside": 7}, "other": {"base": 8}},
+	  "provider_shortlist_sizes": {"base": 15, "outside": 8, "region": 0},
+	  "provider_rotation_seconds": {"base": 1800, "country": 1200}
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, bucket := cfg.Classify("base", "🇹🇷")
+	if strings.Join(groups, ",") != "country,outside,region" || bucket != "country" {
+		t.Fatalf("groups %v, bucket %s", groups, bucket)
+	}
+	if cfg.ShortlistFor(bucket) != 15 || cfg.RotationFor(bucket) != 1200 ||
+		cfg.ShortlistFor("outside") != 8 || cfg.RotationFor("outside") != 1800 ||
+		cfg.ShortlistFor("region") != 0 || cfg.RotationFor("region") != cfg.ThroughputRotationSeconds {
+		t.Fatal("incorrect probe inheritance or override")
+	}
+	if cfg.ProviderWeight("base", groups) != 3 || cfg.ProviderWeight("base", nil) != 2 {
+		t.Fatal("incorrect global weight")
+	}
+	for selector, want := range map[string]float64{"video": 6, "other": 8, "default": 3} {
+		got, changed := cfg.WeightFor(selector, "base", groups, 3)
+		if got != want || changed != (selector != "default") {
+			t.Fatalf("%s got %v, changed %t", selector, got, changed)
+		}
+	}
+	if names, probe := cfg.Classify("another", "🇹🇷"); strings.Join(names, ",") != "region" || probe != "region" {
+		t.Fatalf("scope %v %q", names, probe)
+	}
+}
+
+func TestInvalidProviderGroups(t *testing.T) {
+	for _, groups := range []string{
+		`{}`, `[null]`, `[{}]`, `[{"name":"a"}]`, `[{"name":" ", "tag_regex":"x"}]`,
+		`[{"name":"a","provider":"","tag_regex":"x"}]`,
+		`[{"name":"a","provider":"a","tag_regex":"x"}]`,
+		`[{"name":"alias","tag_regex":"x"}]`,
+		`[{"name":"a","tag_regex":"x","typo":1}]`,
+		`[{"name":"a","tag_regex":"x","Provider":"a"}]`,
+		`[{"name":"a","tag_regex":null}]`, `[{"name":"a","tag_regex":""}]`,
+		`[{"name":"a","tag_regex":"secret-fixture(?=x)"}]`,
+		`[{"name":"a","tag_regex":"x","exclude_regex":"secret-fixture("}]`,
+		`[{"name":"a","tag_regex":"x"},{"name":"a","tag_regex":"y"}]`,
+		`[{"name":"a","provider":"b","tag_regex":"x"},{"name":"b","tag_regex":"y"}]`,
+	} {
+		_, err := parseFixture(t, `{"outbound_providers":{"node":"alias"},"provider_groups":`+groups+`}`)
+		if err == nil || strings.Contains(err.Error(), "secret-fixture") {
+			t.Errorf("expected redacted error for %s, got %v", groups, err)
+		}
 	}
 }

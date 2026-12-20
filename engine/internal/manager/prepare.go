@@ -83,7 +83,10 @@ func prepare(ctx context.Context, generation *config.Generation, p *subs.Provide
 	if err := validatePreparedEgress(core, cfg.Egress); err != nil {
 		return nil, err
 	}
-	candidates := candidateGraph(core, p, snapshots, cfg)
+	candidates, err := candidateGraph(core, p, snapshots, cfg)
+	if err != nil {
+		return nil, err
+	}
 	hot := engine.HotConfig{Config: config, ManagedSelectors: cfg.ManagedSelectors, SubscriptionTags: subscriptionOrigins(config, merged)}
 	return &prepared{egress: cfg.Egress, startupTimeout: seconds(cfg.RevisionTimeout), core: core, config: config, candidates: candidates, hot: hot, providers: p, snapshots: snapshots}, nil
 }
@@ -186,7 +189,7 @@ func setTunStack(config render.Config) {
 	}
 }
 
-func candidateGraph(core *engine.PreparedConfig, p *subs.Providers, snapshots map[string]*subs.Snapshot, cfg settings.Settings) []policy.Candidate {
+func candidateGraph(core *engine.PreparedConfig, p *subs.Providers, snapshots map[string]*subs.Snapshot, cfg settings.Settings) ([]policy.Candidate, error) {
 	providers := map[string]string{}
 	if p != nil {
 		for _, spec := range p.Config.Subscriptions {
@@ -215,15 +218,16 @@ func candidateGraph(core *engine.PreparedConfig, p *subs.Providers, snapshots ma
 		if alias, ok := cfg.OutboundProviders[tag]; ok {
 			provider = alias
 		}
-		weight := 1.0
-		if v, ok := cfg.ProviderWeights[provider]; ok {
-			weight = v
+		if cfg.IsProviderGroup(provider) {
+			return nil, errors.New("provider group conflicts with outbound provider")
 		}
 		c := core.Definition(tag)
-		c.Provider, c.Weight = provider, weight
+		c.Provider = provider
+		c.Groups, c.ProbeGroup = cfg.Classify(provider, tag)
+		c.Weight = cfg.ProviderWeight(provider, c.Groups)
 		candidates = append(candidates, c)
 	}
-	return candidates
+	return candidates, nil
 }
 
 func seconds(n float64) time.Duration {

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/stek29/spoofskipper/engine/internal/tagregex"
 )
 
 var defaultExcludedTransportTypes = []string{"xhttp"}
@@ -140,7 +142,7 @@ func ParseOptions(spec map[string]any) (Options, error) {
 			continue
 		}
 		var err error
-		if *target, err = compileRegex(pattern); err != nil {
+		if *target, err = tagregex.Compile(pattern); err != nil {
 			return Options{}, fmt.Errorf("%s: %w", name, err)
 		}
 	}
