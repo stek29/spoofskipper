@@ -23,7 +23,7 @@ func (g *Generation) parseSections(sections map[string]any) error {
 	}
 	selection, err := metadataSection(sections, "selection", "managed_selectors", "provider_weights", "outbound_providers",
 		"selector_provider_weights", "selector_priorities", "shortlist_size", "provider_shortlist_sizes",
-		"provider_rotation_seconds")
+		"provider_rotation_seconds", "provider_groups")
 	if err != nil {
 		return err
 	}
@@ -61,6 +61,11 @@ func (g *Generation) parseSections(sections map[string]any) error {
 	g.Providers, err = subs.ParseConfig(providers)
 	if err != nil {
 		return err
+	}
+	for _, spec := range g.Providers.Subscriptions {
+		if g.Settings.IsProviderGroup(spec.Prefix) {
+			return errors.New("provider group conflicts with subscription prefix")
+		}
 	}
 	if _, ok := probes["probe_ca_bundle"]; !ok {
 		return nil

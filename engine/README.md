@@ -226,7 +226,7 @@ before requesting reload.
 | Section | Contents |
 | --- | --- |
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
-| `selection` | `managed_selectors`, aliases, weights, priorities, per-provider rotation and shortlist policy |
+| `selection` | `managed_selectors`, aliases, tag-based provider groups, weights, priorities, rotation and shortlist policy |
 | `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
 | `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve) |
 
@@ -239,6 +239,67 @@ from saved or refreshed snapshots. With no subscriptions, it receives
 metadata. Use the builder argument to compose native outbounds and selectors.
 For the optional native Clash API, use sing-box's `experimental.clash_api`
 configuration.
+
+### Provider groups for managed selectors
+
+`selection.provider_groups` is an ordered list of rules shared by selectors.
+The engine compiles the patterns at load time and matches the final outbound
+tags on each managed build, including subscription refreshes. Groups only
+classify existing leaves. Each selector still needs its native member list,
+and each leaf keeps one measurement history.
+
+This example prefers flagged nodes outside a two-country region. A second
+selector can prefer one country within the same pool.
+
+```jsonnet
+local region = '🇫🇮|🇸🇪';
+{
+  probes: { enabled: true },
+  selection: {
+    managed_selectors: ['general', 'video'],
+    provider_groups: [
+      { name: 'outside', provider: 'feed', tag_regex: '[🇦-🇿]{2}', exclude_regex: region },
+      { name: 'inside', provider: 'feed', tag_regex: region },
+      { name: 'turkey', provider: 'feed', tag_regex: '🇹🇷' },
+    ],
+    selector_priorities: {
+      general: [['outside'], ['inside']],
+      video: [['turkey'], ['feed']],
+    },
+    provider_shortlist_sizes: { outside: 8, inside: 8 },
+    provider_rotation_seconds: { feed: 1800 },
+  },
+}
+```
+
+Each rule requires a unique `name` and a nonempty `tag_regex`. Optional
+`exclude_regex` vetoes a match. Both use the subscription regex dialect
+(Go RE2 with Unicode character classes) and search anywhere unless anchored.
+`[🇦-🇿]{2}` matches two regional indicators, so a pirate flag alone does
+not qualify. A tag without a matching flag is excluded from `general`.
+
+Optional `provider` limits the rule to a base provider. The exact
+`outbound_providers` alias takes precedence over the subscription prefix.
+An independent leaf defaults to its tag. Omit `provider` to match across
+providers. Group names must be distinct from base providers, including
+aliases. Groups cannot refer to other groups.
+
+* **Tiers.** All matching groups and the base provider count. The first
+  matching tier in each selector wins. A tiered selector excludes unmatched
+  leaves. Existing health checks, unknown-health blocking and priority return
+  apply unchanged.
+* **Weights.** In `selector_provider_weights[selector]`, the first matching
+  group with a weight wins, followed by the base provider. If neither has a
+  weight, the same lookup in `provider_weights` applies, defaulting to 1.
+* **Probes.** By default a group shares the base provider's shortlist and
+  rotation. The first matching rule named in `provider_shortlist_sizes` or
+  `provider_rotation_seconds` gets its own shared budget and rotation clock.
+  An omitted setting inherits from the rule's `provider`, or uses the global
+  default for a cross-provider rule. Here a Turkish node uses the `outside`
+  budget only. Splitting a provider can increase total probe traffic.
+
+Status and the dashboard show the base provider, matching groups and any
+separate probe group. Group patterns stay private.
 
 ### uTLS fingerprints
 

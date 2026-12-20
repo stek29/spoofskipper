@@ -72,9 +72,9 @@ func (p *Policy) Explain(selector, current string, candidates map[Key]Candidate,
 		if isCurrent {
 			age = settings.ActiveScoreMaxAge
 		}
-		_, override := config.SelectorProviderWeights[selector][candidate.Provider]
+		weight, override := config.WeightFor(selector, candidate.Provider, candidate.Groups, candidate.Weight)
 		entry := CandidateDetails{Key: key, Tag: key.Tag, Current: isCurrent, BaseWeight: candidate.Weight, WeightOverride: override,
-			Score: ExplainScore(samples[key], config.WeightFor(selector, candidate.Provider, candidate.Weight), now, age, config.RateCapMbps)}
+			Score: ExplainScore(samples[key], weight, now, age, config.RateCapMbps)}
 		tier, allowed := pool.tier[key]
 		if allowed {
 			number := tier + 1

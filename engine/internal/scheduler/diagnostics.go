@@ -162,7 +162,8 @@ func (s *Scheduler) settingsStatus() map[string]any {
 	cfg := s.cfg
 	providers := map[string]any{}
 	for _, candidate := range s.candidates {
-		providers[candidate.Provider] = map[string]any{"shortlist_size": cfg.ShortlistFor(candidate.Provider), "rotation_seconds": cfg.RotationFor(candidate.Provider)}
+		provider := candidate.ProbeProvider()
+		providers[provider] = map[string]any{"shortlist_size": cfg.ShortlistFor(provider), "rotation_seconds": cfg.RotationFor(provider)}
 	}
 	return map[string]any{
 		"gate_active_seconds": cfg.GateActiveSeconds, "gate_standby_seconds": cfg.GateStandbySeconds,

@@ -266,13 +266,13 @@ func dashboardVisibleText(t *testing.T, page string) string {
 func TestDashboardDisclosureAndNativeSelectors(t *testing.T) {
 	page := renderDashboardFixture(t, `{"running":true,"measurements":{"settings":{"margin":1.15},"selectors":[
 	  {"tag":"primary","managed":true,"choice":"leaf","selected":"leaf","reason":"keep_current","priorities":[["provider"]],"candidates":[
-	    {"tag":"leaf","provider":"provider","health":"healthy","path_available":true,"routine_due":{"gate":"2026-12-01T10:00:00Z"},"via":[{"from":"leaf","kind":"detour","to":"upstream","resolved":"upstream"}],"policy":{"current":true,"score_details":{"scored":true,"value":0,"weight":2}}}]},
+	    {"tag":"leaf","provider":"provider","provider_groups":["regional","country"],"probe_group":"regional","health":"healthy","path_available":true,"routine_due":{"gate":"2026-12-01T10:00:00Z"},"via":[{"from":"leaf","kind":"detour","to":"upstream","resolved":"upstream"}],"policy":{"current":true,"score_details":{"scored":true,"value":0,"weight":2}}}]},
 	  {"tag":"native-nested","choice":"native-child","selected":"leaf"},
 	  {"tag":"native-direct","choice":"direct","selected":"direct"},
 	  {"tag":"native-unknown","choice":"unresolved"}
 	]},"passive_traffic":[{"key":{"Tag":"passive-only"},"download_bytes":42}]}`)
 	visible := dashboardVisibleText(t, page)
-	for _, want := range []string{"primary", "keep current", "Tier 1: provider", "healthy", "current", "0.00", "via leaf: detour upstream", "native-nested", "native-child", "Resolved outbound: leaf", "native-direct", "native-unknown", "Resolved outbound: -"} {
+	for _, want := range []string{"primary", "keep current", "Tier 1: provider", "Group: country", "Probe group: regional", "healthy", "current", "0.00", "via leaf: detour upstream", "native-nested", "native-child", "Resolved outbound: leaf", "native-direct", "native-unknown", "Resolved outbound: -"} {
 		if !strings.Contains(visible, want) {
 			t.Errorf("missing default overview %q", want)
 		}

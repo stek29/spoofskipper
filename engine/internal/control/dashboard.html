@@ -102,6 +102,8 @@
       <table class="candidates selector-candidates"><thead><tr><th scope="col">Candidate / provider</th><th scope="col">Health / role</th><th scope="col">Effective score</th><th scope="col">Details</th></tr></thead><tbody>
       {{range members .candidates}}<tr{{if .policy.current}} class="current"{{end}}>
         <th scope="row" class="tag">{{text .tag}}<span class="sub">Provider: {{text .provider}}</span>
+          {{range .provider_groups}}<span class="sub">Group: {{text .}}</span>{{end}}
+          {{with .probe_group}}<span class="sub">Probe group: {{text .}}</span>{{end}}
           {{range .via}}<span class="sub via">via {{.from}}: {{.kind}} {{.to}}{{if and .resolved (ne .resolved .to)}} (resolved {{.resolved}}){{end}}</span>{{end}}
         </th>
         <td>{{text .health}}{{if not .path_available}}; path unavailable{{end}}

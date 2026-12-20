@@ -231,7 +231,7 @@ func (s *Scheduler) submit(key policy.Key, kind measure.Kind, now time.Time, rot
 	}
 	entry := job{kind: kind, path: s.paths[key], cancel: cancel, done: done, rotated: rotate}
 	if rotate {
-		provider := s.candidates[key].Provider
+		provider := s.candidates[key].ProbeProvider()
 		entry.previousRotation = s.rotation[provider]
 		s.rotation[provider] = now
 	}
@@ -281,7 +281,7 @@ func (s *Scheduler) standbys(now time.Time, active map[string]bool) (shortlisted
 	}
 	for _, key := range s.order {
 		if s.paths[key] != "" && s.samples[key].Health == policy.Healthy && !active[key.Tag] {
-			provider := s.candidates[key].Provider
+			provider := s.candidates[key].ProbeProvider()
 			value, scored := s.score(key, now, settings.ScoreMaxAge)
 			groups[provider] = append(groups[provider], rankedKey{key, standbyRank{value, s.samples[key].LatencyOrInf(), scored}})
 		}
