@@ -217,6 +217,7 @@ func TestStrictMetadata(t *testing.T) {
 		`{ ` + rest + `runtime: {dashboard_listen: 'secret-fixture'}}`,
 		`{ ` + rest + `selection: {selector_provider_weights: {choice: {'secret-fixture': null}}}}`,
 		`{ ` + rest + `selection: {managed_selectors: ['choice']}}`,
+		`{ ` + rest + `providers: {subscriptions: [{prefix:'a', url:'https://example.test/'}]}, selection: {provider_groups: [{name:'a', tag_regex:'x'}]}}`,
 		`{ ` + rest + `probes: {probes_enabled: true}}`,
 		`{ ` + rest + `probes: {probe_timeout: 10}}`,
 		`{ ` + rest + `runtime: {shutdown_timeout: 10}}`,

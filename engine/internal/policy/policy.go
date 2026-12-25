@@ -179,7 +179,14 @@ func newPool(selector, current string, candidates map[Key]Candidate, samples map
 			continue
 		}
 		if hasTiers {
+			// A leaf may match multiple groups and its base provider.
+			// The earliest listed tier wins, independent of rule order.
 			index, ok := providerTier[candidate.Provider]
+			for _, group := range candidate.Groups {
+				if tier, listed := providerTier[group]; listed && (!ok || tier < index) {
+					index, ok = tier, true
+				}
+			}
 			if !ok {
 				continue
 			}
@@ -275,7 +282,7 @@ func (p pool) gateTests(keys []Key) []Test {
 
 func (p pool) value(key Key, maxAge time.Duration) (float64, bool) {
 	candidate := p.candidates[key]
-	weight := p.config.WeightFor(p.selector, candidate.Provider, candidate.Weight)
+	weight, _ := p.config.WeightFor(p.selector, candidate.Provider, candidate.Groups, candidate.Weight)
 	return Score(p.samples[key], weight, p.now, maxAge, p.config.RateCapMbps)
 }
 

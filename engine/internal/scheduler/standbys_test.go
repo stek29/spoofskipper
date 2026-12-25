@@ -158,3 +158,37 @@ func TestInspectComparesBeforeCopyingSelections(t *testing.T) {
 		t.Fatal("a selection change was not applied")
 	}
 }
+
+func TestStandbysUseOneProbeGroupPerCandidate(t *testing.T) {
+	s, now := steadyScheduler(t, 8)
+	s.cfg.ProviderShortlistSizes = map[string]int{"first": 1, "second": 2}
+	s.rotation["first"] = now
+	for i, key := range s.order {
+		c := s.candidates[key]
+		c.Provider = "shared"
+		c.ProbeGroup = []string{"first", "second"}[i%2]
+		c.Groups = []string{"country", c.ProbeGroup}
+		s.candidates[key] = c
+	}
+	snapshot := s.Snapshot(now)
+	shortlisted := map[string]int{}
+	rotating := map[string]int{}
+	for _, c := range snapshot.Candidates {
+		if c.Provider != "shared" || !slices.Equal(c.ProviderGroups, []string{"country", c.ProbeGroup}) {
+			t.Fatal(c)
+		}
+		if c.Shortlisted {
+			shortlisted[c.ProbeGroup]++
+		}
+		if c.Rotating {
+			rotating[c.ProbeGroup]++
+		}
+	}
+	if !maps.Equal(shortlisted, map[string]int{"first": 1, "second": 2}) || !maps.Equal(rotating, map[string]int{"second": 1}) {
+		t.Fatalf("shortlisted %v rotating %v", shortlisted, rotating)
+	}
+	providers := snapshot.Settings["providers"].(map[string]any)
+	if len(providers) != 2 || providers["first"] == nil || providers["second"] == nil {
+		t.Fatalf("probe budgets %v", providers)
+	}
+}
