@@ -87,6 +87,8 @@ func (i *Instance) Select(selector, target string) error {
 	return nil
 }
 
+// DialContext dials through the outbound tag, or through the core's default
+// outbound (route.final, else the first outbound) when tag is empty.
 func (i *Instance) DialContext(ctx context.Context, tag, network, address string) (net.Conn, error) {
 	return i.dial(ctx, tag, network, address, false)
 }
@@ -104,7 +106,14 @@ func (i *Instance) dial(ctx context.Context, tag, network, address string, direc
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ob, ok := i.box.Outbound().Outbound(tag)
+	var ob adapter.Outbound
+	var ok bool
+	if tag == "" && !directOnly {
+		ob = i.box.Outbound().Default()
+		ok = ob != nil && ob.Tag() != UplinkTag
+	} else {
+		ob, ok = i.box.Outbound().Outbound(tag)
+	}
 	if !ok || (directOnly && ob.Type() != C.TypeDirect) {
 		return nil, errors.New("outbound unavailable")
 	}

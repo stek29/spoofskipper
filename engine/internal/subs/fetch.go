@@ -84,7 +84,8 @@ func transportDetail(err error, rawURL string) string {
 }
 
 // Fetcher downloads subscription bodies. Client decides the egress: the
-// manager passes one that dials through the core's direct outbound.
+// manager passes the system bootstrap dialer before a core runs and the
+// core's subscription outbound afterwards.
 type Fetcher struct {
 	Client *http.Client
 }

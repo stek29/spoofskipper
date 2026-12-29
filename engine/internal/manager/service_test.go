@@ -150,6 +150,7 @@ func TestServiceRevokesBeforeFetchingAndGrantsAfterActivation(t *testing.T) {
   probes:{enabled:true,probe_urls:['https://127.0.0.1:1/probe'],uplink_urls:[]},
   selection:{managed_selectors:['main']},
   sing_box(subscriptions)::{outbounds:[
+    {type:'direct',tag:'direct'},
     {type:'trojan',tag:'candidate',server:'127.0.0.1',server_port:1,password:'fixture'},
     {type:'selector',tag:'main',outbounds:['candidate']},
   ]},

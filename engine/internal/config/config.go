@@ -135,6 +135,9 @@ func (g *Generation) Build(ctx context.Context, merged map[string]any, managed b
 	if err == nil {
 		err = render.Validate(native)
 	}
+	if err == nil && g.Settings.SubscriptionOutbound != "" && !hasOutbound(native, g.Settings.SubscriptionOutbound) {
+		err = errors.New("runtime.subscription_outbound is not an outbound")
+	}
 	if err == nil {
 		native, _, _, err = capture.Compile(native, func(path string) ([]byte, error) {
 			if !filepath.IsAbs(path) {
@@ -182,4 +185,14 @@ func (g *Generation) parseMetadata(data []byte) error {
 	default:
 		return errInvalidEnvelope
 	}
+}
+
+func hasOutbound(config render.Config, tag string) bool {
+	list, _ := config["outbounds"].([]any)
+	for _, item := range list {
+		if entry, ok := item.(map[string]any); ok && entry["tag"] == tag {
+			return true
+		}
+	}
+	return false
 }

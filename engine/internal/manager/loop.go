@@ -270,9 +270,13 @@ func (st *runState) onMetadata(generation *config.Generation) error {
 		}
 		st.recoveryAttempted = true
 		st.active.settings.Egress = egress
+		// A recovered core was saved from this site's config; assume its
+		// subscription outbound until the first activation replaces it.
+		st.active.settings.SubscriptionOutbound = generation.Settings.SubscriptionOutbound
 	}
 	st.providerStatus.configure(generation.Providers)
 	permit.core = st.lifecycle.Core
+	permit.tag = st.active.settings.SubscriptionOutbound
 	job.proceed <- permit
 	return nil
 }

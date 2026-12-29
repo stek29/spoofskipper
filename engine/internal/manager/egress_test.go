@@ -66,9 +66,9 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
   providers: { subscriptions: [{prefix:'test',url:%q,headers:{'X-Hwid':'fixture','X-Custom':'test-value'}}] },
   sing_box(subscriptions):: assert std.length(subscriptions.outbounds) > 0; {
     outbounds: [{type:'direct',tag:'direct'}] + subscriptions.outbounds,
-    dns: {servers:[{type:'hosts',tag:'only-static'}]},
+    dns: {servers:[{type:'hosts',tag:'only-static',predefined:{%q:'127.0.0.1'}}]},
   },
-}`, resolver, "http://"+net.JoinHostPort(host, port))
+}`, resolver, "http://"+net.JoinHostPort(host, port), host)
 	}
 	dir, err := os.MkdirTemp("", "ss-egress-")
 	if err != nil {
@@ -121,10 +121,16 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
 	if requests.Load() != 1 || lookups.Load() == 0 || savedStarts.Load() != 0 {
 		t.Fatal("cold activation did not resolve and fetch without a core")
 	}
+	coldLookups := lookups.Load()
 	force(s)
 	waitService(t, s, func(status Status) bool {
 		return requests.Load() == 2 && !status.Refreshing && status.LastEvent == "refresh_completed"
 	})
+	// Once a core runs, refreshes dial through its default outbound, which
+	// resolves the provider with the core's own DNS.
+	if lookups.Load() != coldLookups {
+		t.Fatal("warm refresh used the bootstrap resolver instead of the core")
+	}
 	previousLookups := lookups.Load()
 	// Change only the runtime DNS endpoint. A full-policy reload is rejected
 	// before metadata revocations, provider networking or builder execution.
@@ -156,8 +162,8 @@ func TestRouterProviderEgressColdWarmAndRecovered(t *testing.T) {
 	waitService(t, s, func(status Status) bool {
 		return requests.Load() == 4 && !status.Refreshing && status.LastEvent == "refresh_completed"
 	})
-	if lookups.Load() <= previousLookups {
-		t.Fatal("recovered refresh did not use independent DNS")
+	if lookups.Load() != previousLookups {
+		t.Fatal("refresh after recovery bypassed the recovered core")
 	}
 	stopRecovered()
 
