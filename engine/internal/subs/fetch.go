@@ -23,15 +23,10 @@ const (
 	FetchDeadline = 60 * time.Second
 	ReadTimeout   = 30 * time.Second
 	UserAgent     = "spoofskipper/sing-box"
-	// HandshakeTimeout bounds a dial or TLS handshake, so a connection that
-	// hangs before the request is sent leaves time to retry.
+	// HandshakeTimeout bounds a dial or TLS handshake, so a path that hangs
+	// before the request is sent fails early and the next path is tried.
 	HandshakeTimeout = 15 * time.Second
-	// fetchAttempts bounds transport retries within FetchDeadline.
-	fetchAttempts = 3
 )
-
-// retryDelay separates transport retries; tests shorten it.
-var retryDelay = time.Second
 
 // Errors are generic on purpose: net/http errors quote the URL, and
 // subscription URLs carry credentials.
@@ -97,46 +92,48 @@ type redirectError struct{ err error }
 func (e *redirectError) Error() string { return e.err.Error() }
 func (e *redirectError) Unwrap() error { return e.err }
 
-// Fetcher downloads subscription bodies. Client decides the egress: the
-// manager passes the system bootstrap dialer before a core runs and the
-// core's subscription outbound afterwards.
+// Path is one way to reach providers: Name is for logs, Client sets the egress.
+type Path struct {
+	Name   string
+	Client *http.Client
+}
+
+// Fetcher downloads subscription bodies. Paths are tried in order for every
+// provider on every refresh; without Paths, Client (or a default client) is
+// the only one. The manager passes the system bootstrap dialer before a core
+// runs and runtime.subscription_outbounds afterwards.
 type Fetcher struct {
 	Client *http.Client
+	Paths  []Path
+}
+
+func (f Fetcher) paths() []Path {
+	if len(f.Paths) > 0 {
+		return f.Paths
+	}
+	return []Path{{Client: f.Client}}
 }
 
 var hwidHeaders = []string{"x-hwid-not-supported", "x-hwid-max-devices-reached", "x-hwid-limit"}
 
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-// Fetch applies provider headers on top of the defaults, an HWID rejection
-// check, a size cap and an overall deadline. The body is decoded as UTF-8
-// with replacement and stripped of surrounding whitespace.
-// Transport failures (dial, TLS, reset) are retried within the deadline.
+// Fetch downloads through the first path; see FetchVia.
 func (f Fetcher) Fetch(ctx context.Context, rawURL string, headers map[string]string) (string, Metadata, error) {
+	return FetchVia(ctx, f.paths()[0].Client, rawURL, headers)
+}
+
+// FetchVia applies provider headers on top of the defaults, an HWID
+// rejection check, a size cap and an overall deadline, using client (nil is a
+// default client). The body is decoded as UTF-8 with replacement and stripped
+// of surrounding whitespace.
+func FetchVia(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) (string, Metadata, error) {
 	ctx, cancel := context.WithTimeout(ctx, FetchDeadline)
 	defer cancel()
-	for attempt := 1; ; attempt++ {
-		body, metadata, err := f.fetchOnce(ctx, rawURL, headers)
-		if err == nil || attempt == fetchAttempts || !retryable(err) {
-			return body, metadata, err
-		}
-		select {
-		case <-ctx.Done():
-			return "", Metadata{}, ErrFetchDeadline
-		case <-time.After(retryDelay):
-		}
-	}
+	return fetchOnce(ctx, client, rawURL, headers)
 }
 
-// retryable reports a transport failure: not a status, HWID, size, deadline,
-// redirect or request error.
-func retryable(err error) bool {
-	var fe *fetchError
-	return errors.As(err, &fe) && fe.kind == ErrFetchFailed &&
-		!strings.HasPrefix(fe.detail, "redirect") && fe.detail != "invalid request url"
-}
-
-func (f Fetcher) fetchOnce(ctx context.Context, rawURL string, headers map[string]string) (string, Metadata, error) {
+func fetchOnce(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) (string, Metadata, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", Metadata{}, &fetchError{ErrFetchFailed, "invalid request url"}
@@ -150,7 +147,6 @@ func (f Fetcher) fetchOnce(ctx context.Context, rawURL string, headers map[strin
 			request.Header.Set(key, value)
 		}
 	}
-	client := f.Client
 	if client == nil {
 		client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: HandshakeTimeout, ResponseHeaderTimeout: ReadTimeout, DisableKeepAlives: true}}
 	}

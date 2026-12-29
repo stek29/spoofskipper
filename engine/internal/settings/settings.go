@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,10 +68,11 @@ type Settings struct {
 	UplinkURLs                 []string                      `json:"uplink_urls"`
 	ProbeCABundle              string                        `json:"probe_ca_bundle,omitempty"`
 	DashboardListen            string                        `json:"dashboard_listen,omitempty"`
-	// SubscriptionOutbound is the outbound tag provider refreshes dial
-	// through once a core runs; empty means the core's default outbound.
-	// Bootstrap refreshes, before any core runs, always use Egress.
-	SubscriptionOutbound string `json:"subscription_outbound,omitempty"`
+	// SubscriptionOutbounds are the paths provider refreshes try in order
+	// once a core runs: outbound tags, or SubscriptionDirect for the Egress
+	// path. Empty means the core's default outbound only. Bootstrap
+	// refreshes, before any core runs, always use Egress.
+	SubscriptionOutbounds []string `json:"subscription_outbounds,omitempty"`
 }
 
 // Defaults returns the built-in settings, including the fixed tuning values.
@@ -170,6 +172,10 @@ func (s Settings) ThroughputBytes() (skip, evidence, max int64) {
 
 var errInvalid = errors.New("invalid manager settings")
 
+// SubscriptionDirect in SubscriptionOutbounds names the Egress path (system
+// dialer and resolver), not a core outbound.
+const SubscriptionDirect = "direct"
+
 var errInvalidEgress = errors.New("invalid runtime.egress policy")
 
 // EgressPolicy is comparable so the manager can reject ownership changes
@@ -216,7 +222,8 @@ func ParseConfig(values map[string]json.RawMessage) (Settings, error) {
 		return Settings{}, err
 	}
 	_, hasDashboard := values["dashboard_listen"]
-	if _, set := values["subscription_outbound"]; set && s.SubscriptionOutbound == "" {
+	if _, set := values["subscription_outbounds"]; set &&
+		(len(s.SubscriptionOutbounds) == 0 || !distinct(s.SubscriptionOutbounds) || slices.Contains(s.SubscriptionOutbounds, "")) {
 		return Settings{}, errInvalid
 	}
 	if err := s.validate(hasDashboard); err != nil {

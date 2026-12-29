@@ -158,8 +158,8 @@ type jobEvent struct {
 
 type refreshEgress struct {
 	core Core
-	// tag is the running core's subscription outbound ("" is its default).
-	tag    string
+	// paths are the running core's subscription outbounds (empty: default).
+	paths  []string
 	dialer *net.Dialer
 	err    error
 }
@@ -259,9 +259,13 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 		result.err = err
 		return result
 	}
-	transport := &http.Transport{DialContext: refreshDialer(egress), TLSHandshakeTimeout: subs.HandshakeTimeout, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
+	paths := refreshPaths(egress)
+	defer func() {
+		for _, path := range paths {
+			path.Client.CloseIdleConnections()
+		}
+	}()
+	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Paths: paths}, s.options.Log)
 	if err != nil {
 		result.err = err
 		return result
@@ -305,19 +309,41 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 	return result
 }
 
-// refreshDialer is the provider fetch egress: the system bootstrap dialer
-// until a core runs, then the core's subscription outbound (its default
-// outbound when the tag is empty).
-func refreshDialer(egress refreshEgress) func(context.Context, string, string) (net.Conn, error) {
+// refreshPaths are the provider fetch paths: the system bootstrap dialer
+// until a core runs, then the running core's subscription outbounds in
+// order, where "direct" is the bootstrap dialer and an empty list is the
+// core's default outbound.
+func refreshPaths(egress refreshEgress) []subs.Path {
+	client := func(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
+		return &http.Client{Transport: &http.Transport{DialContext: dial, TLSHandshakeTimeout: subs.HandshakeTimeout,
+			ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}}
+	}
+	direct := subs.Path{Name: settings.SubscriptionDirect, Client: client(egress.dialer.DialContext)}
 	if egress.core == nil {
-		return egress.dialer.DialContext
+		return []subs.Path{direct}
 	}
-	core, tag := egress.core, egress.tag
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, subs.HandshakeTimeout)
-		defer cancel()
-		return core.DialContext(ctx, tag, network, address)
+	tags := egress.paths
+	if len(tags) == 0 {
+		tags = []string{""}
 	}
+	paths := make([]subs.Path, 0, len(tags))
+	for _, tag := range tags {
+		if tag == settings.SubscriptionDirect {
+			paths = append(paths, direct)
+			continue
+		}
+		core, tag := egress.core, tag
+		name := tag
+		if name == "" {
+			name = "default"
+		}
+		paths = append(paths, subs.Path{Name: name, Client: client(func(ctx context.Context, network, address string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, subs.HandshakeTimeout)
+			defer cancel()
+			return core.DialContext(ctx, tag, network, address)
+		})})
+	}
+	return paths
 }
 
 func fetchSnapshots(ctx context.Context, p *subs.Providers, attempts map[string]time.Time, bootstrap, force bool, pending map[string]*subs.Snapshot) (map[string]*subs.Snapshot, error) {

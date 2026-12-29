@@ -198,7 +198,7 @@ func TestRenderCountsWebPagesAndWarningsByProvider(t *testing.T) {
 	}
 	events := map[string]map[string]any{}
 	providers.Log = func(event string, fields map[string]any) { events[event] = fields }
-	output, _, err := providers.render(context.Background(), spec, nil, nil)
+	output, _, _, err := providers.render(context.Background(), spec, nil, nil)
 	if err != nil || len(output.Outbounds) != 2 || output.Outbounds[0]["type"] != "http" {
 		t.Fatalf("expected only the two valid proxy links: %v", err)
 	}

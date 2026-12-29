@@ -228,7 +228,7 @@ before requesting reload.
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
 | `selection` | `managed_selectors`, aliases, tag-based provider groups, weights, priorities, rotation and shortlist policy |
 | `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
-| `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve), `subscription_outbound` |
+| `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve), `subscription_outbounds` |
 
 Omit metadata fields to use defaults. Probe timing, throughput budgets, worker
 counts, shutdown timeout and bootstrap backoff are fixed and rejected as
@@ -341,14 +341,19 @@ when supplied. `check`, `render` and `run` do not need the block.
 
 This policy applies to provider HTTP and DNS while no core runs: bootstrap
 before the first startup. Once a core runs (including a recovered saved core),
-provider refreshes dial through its `runtime.subscription_outbound`, by default
-the core's default outbound (`route.final`, else the first outbound). Proxy
-outbounds resolve the provider hostname remotely; a `direct` or WireGuard leaf
-resolves it with the core's DNS. The tag must name an outbound of the built
-config. Each fetch has a 60-second deadline; a dial or TLS handshake is bounded at 15
-seconds and transport failures are retried up to three attempts within it. A
-refresh that fails keeps the last-good snapshot. TLS still
-verifies the provider hostname. Native routing
+each provider on every refresh tries `runtime.subscription_outbounds` in order,
+for example `['proxy_main', 'proxy_openai', 'direct']`, until one path yields a
+valid, non-empty subscription; nothing is remembered between refreshes. The
+entry `direct` is this egress policy (system dialer and resolver), not the
+core's `direct` outbound; every other entry must name an outbound of the built
+config. Unset means the core's default outbound only (`route.final`, else the
+first outbound). Proxy outbounds resolve the provider hostname remotely.
+
+Each path has a 60-second deadline, with a dial or TLS handshake bounded at
+15 seconds. Connection, HTTP status and parse failures move on to the next path
+(logged as `provider_path_failed`, warning level); an HWID rejection stops the
+walk. `provider_refreshed` names the path in `via`. A refresh that fails on
+every path keeps the last-good snapshot. TLS still verifies the provider hostname. Native routing
 uses the same default mark with automatic interface detection disabled;
 conflicting native bind/mark policies and TUN automatic routing are rejected.
 Authored resource download detours remain in effect. Capture profiles require

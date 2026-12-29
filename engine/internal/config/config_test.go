@@ -314,20 +314,20 @@ func TestJsonnetDiagnosticsAreOptIn(t *testing.T) {
 	}
 }
 
-func TestSubscriptionOutboundMustExist(t *testing.T) {
-	for tag, ok := range map[string]bool{"main": true, "missing": false} {
+func TestSubscriptionOutboundsMustExist(t *testing.T) {
+	for list, ok := range map[string]bool{"['main', 'direct']": true, "['direct']": true, "['main', 'missing']": false} {
 		dir := t.TempDir()
 		writeFixture(t, dir, DefaultEntrypoint, `{
 		  schema_version: 1,
-		  runtime: {subscription_outbound: '`+tag+`'},
-		  sing_box(subscriptions):: {outbounds: [{type: 'direct', tag: 'main'}]},
+		  runtime: {subscription_outbounds: `+list+`},
+		  sing_box(subscriptions):: {outbounds: [{type: 'socks', tag: 'main', server: '127.0.0.1', server_port: 1}]},
 		}`)
 		g := loadFixture(t, dir, "")
-		if g.Settings.SubscriptionOutbound != tag {
-			t.Fatal("subscription outbound not loaded")
+		if len(g.Settings.SubscriptionOutbounds) == 0 {
+			t.Fatal("subscription outbounds not loaded")
 		}
 		if _, err := g.Build(t.Context(), nil, true); (err == nil) != ok {
-			t.Fatalf("%s: build error %v", tag, err)
+			t.Fatalf("%s: build error %v", list, err)
 		}
 	}
 }

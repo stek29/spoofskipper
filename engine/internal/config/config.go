@@ -135,8 +135,10 @@ func (g *Generation) Build(ctx context.Context, merged map[string]any, managed b
 	if err == nil {
 		err = render.Validate(native)
 	}
-	if err == nil && g.Settings.SubscriptionOutbound != "" && !hasOutbound(native, g.Settings.SubscriptionOutbound) {
-		err = errors.New("runtime.subscription_outbound is not an outbound")
+	for _, tag := range g.Settings.SubscriptionOutbounds {
+		if err == nil && tag != settings.SubscriptionDirect && !hasOutbound(native, tag) {
+			err = errors.New("runtime.subscription_outbounds names a missing outbound")
+		}
 	}
 	if err == nil {
 		native, _, _, err = capture.Compile(native, func(path string) ([]byte, error) {
