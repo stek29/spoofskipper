@@ -2,8 +2,9 @@
 // The service (`serve`) requires private `runtime.egress`, e.g.
 //   runtime: { egress: { dns_server: '192.0.2.53:53', bypass_mark: 32 } }
 // bootstrap provider DNS and HTTP then use system policy routing. Once a core
-// runs, refreshes go through `runtime.subscription_outbound` (default: the
-// core's default outbound); see engine/README.md.
+// runs, refreshes try `runtime.subscription_outbounds` in order, e.g.
+// ['proxy_main', 'direct'] ('direct' = that egress; default: the core's
+// default outbound); see engine/README.md.
 local private = import 'local-spoofskipper.jsonnet';
 
 local default_config = {

@@ -41,7 +41,7 @@ func eventLevel(event string) string {
 	case "probe_failed", "uplink_down", "control_queue_full", "capture_kernel_pending",
 		"saved_capture_format_removed", "saved_egress_incompatible", "egress_restart_required",
 		"provider_snapshot_materialization_deferred", "measurement_state_invalid",
-		"subscription_unsupported_entries", "subscription_link_warnings":
+		"subscription_unsupported_entries", "subscription_link_warnings", "provider_path_failed":
 		return "warn"
 	}
 	if strings.HasSuffix(event, "_failed") || strings.HasSuffix(event, "_invalid") {

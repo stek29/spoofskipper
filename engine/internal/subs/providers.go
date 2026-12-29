@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -131,12 +132,16 @@ func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, 
 			continue
 		}
 		p.observe(prefix, "fetching", nil)
-		output, metadata, err := p.render(ctx, spec, global, types)
+		output, metadata, via, err := p.render(ctx, spec, global, types)
 		if err == nil {
 			pending[prefix] = &Snapshot{Provider: prefix, FetchedAt: unixSeconds(p.now()), Output: output,
 				ProfileRefreshSeconds: metadata.ProfileRefreshSeconds, Metadata: &metadata}
 			p.observe(prefix, "pending", nil)
-			p.Log("provider_refreshed", map[string]any{"provider": prefix, "candidates": len(output.Outbounds)})
+			fields := map[string]any{"provider": prefix, "candidates": len(output.Outbounds)}
+			if via != "" {
+				fields["via"] = via
+			}
+			p.Log("provider_refreshed", fields)
 		} else {
 			p.observe(prefix, "error", err)
 			fields := map[string]any{"provider": prefix, "error": errorKind(err), "missing": true,
@@ -161,17 +166,38 @@ func (p *Providers) refresh(ctx context.Context, attempts map[string]time.Time, 
 }
 
 // render is parser.render_subscription followed by the settings and
-// fingerprint passes of Providers.refresh.
-func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any, types map[string]map[string]any) (Output, Metadata, error) {
+// fingerprint passes of Providers.refresh. It tries every fetch path in
+// order until one yields a valid snapshot and returns that path's name. An
+// HWID rejection concerns the account, not the path, so it stops the walk.
+func (p *Providers) render(ctx context.Context, spec Spec, global map[string]any, types map[string]map[string]any) (Output, Metadata, string, error) {
 	options, err := transform.ParseOptions(spec.Raw)
 	if err != nil {
-		return Output{}, Metadata{}, err
+		return Output{}, Metadata{}, "", err
 	}
 	headers, err := transform.ReadHeaders(spec.Raw["headers"])
 	if err != nil {
-		return Output{}, Metadata{}, err
+		return Output{}, Metadata{}, "", err
 	}
-	body, metadata, err := p.Fetcher.Fetch(ctx, options.URL, headers)
+	paths := p.Fetcher.paths()
+	for i, path := range paths {
+		output, metadata, err := p.renderVia(ctx, path.Client, spec, options, headers, global, types)
+		if err == nil {
+			return output, metadata, path.Name, nil
+		}
+		if i == len(paths)-1 || errors.Is(err, ErrHWIDRejected) || ctx.Err() != nil {
+			return Output{}, Metadata{}, "", err
+		}
+		fields := map[string]any{"provider": spec.Prefix, "via": path.Name, "error": errorKind(err)}
+		if detail := errorDetail(err); detail != "" {
+			fields["detail"] = detail
+		}
+		p.Log("provider_path_failed", fields)
+	}
+	return Output{}, Metadata{}, "", ErrFetchFailed // unreachable: paths is never empty
+}
+
+func (p *Providers) renderVia(ctx context.Context, client *http.Client, spec Spec, options transform.Options, headers map[string]string, global map[string]any, types map[string]map[string]any) (Output, Metadata, error) {
+	body, metadata, err := FetchVia(ctx, client, options.URL, headers)
 	if err != nil {
 		return Output{}, Metadata{}, err
 	}
