@@ -345,7 +345,9 @@ provider refreshes dial through its `runtime.subscription_outbound`, by default
 the core's default outbound (`route.final`, else the first outbound). Proxy
 outbounds resolve the provider hostname remotely; a `direct` or WireGuard leaf
 resolves it with the core's DNS. The tag must name an outbound of the built
-config. A refresh that fails through it keeps the last-good snapshot. TLS still
+config. Each fetch has a 60-second deadline; a dial or TLS handshake is bounded at 15
+seconds and transport failures are retried up to three attempts within it. A
+refresh that fails keeps the last-good snapshot. TLS still
 verifies the provider hostname. Native routing
 uses the same default mark with automatic interface detection disabled;
 conflicting native bind/mark policies and TUN automatic routing are rejected.

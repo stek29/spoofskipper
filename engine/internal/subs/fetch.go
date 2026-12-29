@@ -23,7 +23,15 @@ const (
 	FetchDeadline = 60 * time.Second
 	ReadTimeout   = 30 * time.Second
 	UserAgent     = "spoofskipper/sing-box"
+	// HandshakeTimeout bounds a dial or TLS handshake, so a connection that
+	// hangs before the request is sent leaves time to retry.
+	HandshakeTimeout = 15 * time.Second
+	// fetchAttempts bounds transport retries within FetchDeadline.
+	fetchAttempts = 3
 )
+
+// retryDelay separates transport retries; tests shorten it.
+var retryDelay = time.Second
 
 // Errors are generic on purpose: net/http errors quote the URL, and
 // subscription URLs carry credentials.
@@ -69,7 +77,7 @@ func transportDetail(err error, rawURL string) string {
 	var verify *tls.CertificateVerificationError
 	var netErr net.Error
 	switch {
-	case errors.Is(err, ErrFetchFailed):
+	case errors.Is(err, ErrFetchFailed), errors.As(err, new(*redirectError)):
 		class = "redirect"
 	case errors.As(err, &dns):
 		class = "dns"
@@ -82,6 +90,12 @@ func transportDetail(err error, rawURL string) string {
 	}
 	return class + ": " + strings.ReplaceAll(err.Error(), rawURL, "<url>")
 }
+
+// redirectError marks a caller redirect policy refusal, which is not retried.
+type redirectError struct{ err error }
+
+func (e *redirectError) Error() string { return e.err.Error() }
+func (e *redirectError) Unwrap() error { return e.err }
 
 // Fetcher downloads subscription bodies. Client decides the egress: the
 // manager passes the system bootstrap dialer before a core runs and the
@@ -97,9 +111,32 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // Fetch applies provider headers on top of the defaults, an HWID rejection
 // check, a size cap and an overall deadline. The body is decoded as UTF-8
 // with replacement and stripped of surrounding whitespace.
+// Transport failures (dial, TLS, reset) are retried within the deadline.
 func (f Fetcher) Fetch(ctx context.Context, rawURL string, headers map[string]string) (string, Metadata, error) {
 	ctx, cancel := context.WithTimeout(ctx, FetchDeadline)
 	defer cancel()
+	for attempt := 1; ; attempt++ {
+		body, metadata, err := f.fetchOnce(ctx, rawURL, headers)
+		if err == nil || attempt == fetchAttempts || !retryable(err) {
+			return body, metadata, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", Metadata{}, ErrFetchDeadline
+		case <-time.After(retryDelay):
+		}
+	}
+}
+
+// retryable reports a transport failure: not a status, HWID, size, deadline,
+// redirect or request error.
+func retryable(err error) bool {
+	var fe *fetchError
+	return errors.As(err, &fe) && fe.kind == ErrFetchFailed &&
+		!strings.HasPrefix(fe.detail, "redirect") && fe.detail != "invalid request url"
+}
+
+func (f Fetcher) fetchOnce(ctx context.Context, rawURL string, headers map[string]string) (string, Metadata, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", Metadata{}, &fetchError{ErrFetchFailed, "invalid request url"}
@@ -115,7 +152,7 @@ func (f Fetcher) Fetch(ctx context.Context, rawURL string, headers map[string]st
 	}
 	client := f.Client
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: ReadTimeout, DisableKeepAlives: true}}
+		client = &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: HandshakeTimeout, ResponseHeaderTimeout: ReadTimeout, DisableKeepAlives: true}}
 	}
 	safeClient := *client
 	scheme, host := request.URL.Scheme, request.URL.Host
@@ -132,7 +169,10 @@ func (f Fetcher) Fetch(ctx context.Context, rawURL string, headers map[string]st
 		}
 		if checkRedirect != nil {
 			if err := checkRedirect(next, via); err != nil {
-				return err
+				if errors.Is(err, http.ErrUseLastResponse) {
+					return err
+				}
+				return &redirectError{err}
 			}
 			if !sameOrigin(next) {
 				return ErrFetchFailed

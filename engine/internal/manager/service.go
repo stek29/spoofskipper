@@ -259,7 +259,7 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 		result.err = err
 		return result
 	}
-	transport := &http.Transport{DialContext: refreshDialer(egress), ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: refreshDialer(egress), TLSHandshakeTimeout: subs.HandshakeTimeout, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
 	if err != nil {
@@ -314,6 +314,8 @@ func refreshDialer(egress refreshEgress) func(context.Context, string, string) (
 	}
 	core, tag := egress.core, egress.tag
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, subs.HandshakeTimeout)
+		defer cancel()
 		return core.DialContext(ctx, tag, network, address)
 	}
 }
