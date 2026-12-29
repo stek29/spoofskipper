@@ -1,7 +1,9 @@
 // The site's metadata and optional builder overrides are private.
 // The service (`serve`) requires private `runtime.egress`, e.g.
 //   runtime: { egress: { dns_server: '192.0.2.53:53', bypass_mark: 32 } }
-// provider DNS and HTTP then use system policy routing; see engine/README.md.
+// bootstrap provider DNS and HTTP then use system policy routing. Once a core
+// runs, refreshes go through `runtime.subscription_outbound` (default: the
+// core's default outbound); see engine/README.md.
 local private = import 'local-spoofskipper.jsonnet';
 
 local default_config = {

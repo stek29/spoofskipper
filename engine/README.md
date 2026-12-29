@@ -228,7 +228,7 @@ before requesting reload.
 | `providers` | Ordered `subscriptions`, default `refresh_seconds` and `outbound_settings` transforms |
 | `selection` | `managed_selectors`, aliases, tag-based provider groups, weights, priorities, rotation and shortlist policy |
 | `probes` | `enabled`, measurement endpoints, uplink endpoints, CA |
-| `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve) |
+| `runtime` | Dashboard address, revision timeout, provider egress policy (required to serve), `subscription_outbound` |
 
 Omit metadata fields to use defaults. Probe timing, throughput budgets, worker
 counts, shutdown timeout and bootstrap backoff are fixed and rejected as
@@ -339,8 +339,14 @@ bracketed IPv6 address and port; choose a reachable resolver independent of this
 engine. `bypass_mark` is optional and must be a nonzero unsigned 32-bit integer
 when supplied. `check`, `render` and `run` do not need the block.
 
-This policy applies to provider HTTP and DNS before startup, during refresh,
-and after recovery. TLS still verifies the provider hostname. Native routing
+This policy applies to provider HTTP and DNS while no core runs: bootstrap
+before the first startup. Once a core runs (including a recovered saved core),
+provider refreshes dial through its `runtime.subscription_outbound`, by default
+the core's default outbound (`route.final`, else the first outbound). Proxy
+outbounds resolve the provider hostname remotely; a `direct` or WireGuard leaf
+resolves it with the core's DNS. The tag must name an outbound of the built
+config. A refresh that fails through it keeps the last-good snapshot. TLS still
+verifies the provider hostname. Native routing
 uses the same default mark with automatic interface detection disabled;
 conflicting native bind/mark policies and TUN automatic routing are rejected.
 Authored resource download detours remain in effect. Capture profiles require

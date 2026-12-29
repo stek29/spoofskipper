@@ -49,6 +49,8 @@ func TestRuntimeSelectAndDial(t *testing.T) {
 	defer listener.Close()
 	for _, dial := range []func(context.Context, string, string) (net.Conn, error){
 		func(ctx context.Context, n, a string) (net.Conn, error) { return i.DialContext(ctx, "a", n, a) }, i.DialUplink,
+		// An empty tag is the default outbound: main, the first one.
+		func(ctx context.Context, n, a string) (net.Conn, error) { return i.DialContext(ctx, "", n, a) },
 	} {
 		conn, err := dial(ctx, "tcp", listener.Addr().String())
 		if err != nil {

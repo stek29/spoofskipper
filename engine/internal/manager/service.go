@@ -157,7 +157,9 @@ type jobEvent struct {
 }
 
 type refreshEgress struct {
-	core   Core
+	core Core
+	// tag is the running core's subscription outbound ("" is its default).
+	tag    string
 	dialer *net.Dialer
 	err    error
 }
@@ -257,7 +259,7 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 		result.err = err
 		return result
 	}
-	transport := &http.Transport{DialContext: egress.dialer.DialContext, ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
+	transport := &http.Transport{DialContext: refreshDialer(egress), ResponseHeaderTimeout: subs.ReadTimeout, DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	p, err := subs.NewProvidersFromConfig(generation.Providers, s.options.StateDir, cfg.RefreshSeconds, subs.Fetcher{Client: &http.Client{Transport: transport}}, s.options.Log)
 	if err != nil {
@@ -301,6 +303,19 @@ func (s *Service) refresh(ctx context.Context, egress refreshEgress, generation 
 	}
 	result.err = err
 	return result
+}
+
+// refreshDialer is the provider fetch egress: the system bootstrap dialer
+// until a core runs, then the core's subscription outbound (its default
+// outbound when the tag is empty).
+func refreshDialer(egress refreshEgress) func(context.Context, string, string) (net.Conn, error) {
+	if egress.core == nil {
+		return egress.dialer.DialContext
+	}
+	core, tag := egress.core, egress.tag
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		return core.DialContext(ctx, tag, network, address)
+	}
 }
 
 func fetchSnapshots(ctx context.Context, p *subs.Providers, attempts map[string]time.Time, bootstrap, force bool, pending map[string]*subs.Snapshot) (map[string]*subs.Snapshot, error) {

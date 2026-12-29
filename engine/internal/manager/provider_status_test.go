@@ -42,7 +42,8 @@ func TestProviderStatusActivationFailureAndSupersession(t *testing.T) {
 	t.Cleanup(provider.Close)
 	fastBootstrapBackoff(t, 0.01, 0.02)
 	source := func(invalid bool) string {
-		outbound := "subscriptions.outbounds"
+		// The running core's default outbound carries later refreshes.
+		outbound := "[{type:'direct',tag:'direct'}] + subscriptions.outbounds"
 		if invalid {
 			outbound = "[{type:'unknown-protocol',tag:'invalid'}]"
 		}

@@ -67,6 +67,10 @@ type Settings struct {
 	UplinkURLs                 []string                      `json:"uplink_urls"`
 	ProbeCABundle              string                        `json:"probe_ca_bundle,omitempty"`
 	DashboardListen            string                        `json:"dashboard_listen,omitempty"`
+	// SubscriptionOutbound is the outbound tag provider refreshes dial
+	// through once a core runs; empty means the core's default outbound.
+	// Bootstrap refreshes, before any core runs, always use Egress.
+	SubscriptionOutbound string `json:"subscription_outbound,omitempty"`
 }
 
 // Defaults returns the built-in settings, including the fixed tuning values.
@@ -212,6 +216,9 @@ func ParseConfig(values map[string]json.RawMessage) (Settings, error) {
 		return Settings{}, err
 	}
 	_, hasDashboard := values["dashboard_listen"]
+	if _, set := values["subscription_outbound"]; set && s.SubscriptionOutbound == "" {
+		return Settings{}, errInvalid
+	}
 	if err := s.validate(hasDashboard); err != nil {
 		return Settings{}, err
 	}
