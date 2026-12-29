@@ -25,6 +25,7 @@ type fakeCore struct {
 func (c *fakeCore) Close() error                  { c.closed = true; return nil }
 func (c *fakeCore) Selections() map[string]string { return c.selected }
 func (c *fakeCore) Select(k, v string) error      { c.selected[k] = v; return nil }
+
 // DialContext behaves like a core whose outbounds are all direct, so
 // provider refreshes through a running fake core still reach test servers.
 func (c *fakeCore) DialContext(ctx context.Context, _, network, address string) (net.Conn, error) {
